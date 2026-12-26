@@ -18,6 +18,8 @@
 - Android 15에서 `settings put secure sysui_qs_tiles`는 시스템이 즉시 되돌린다. `cmd statusbar set-tiles`를 쓴다.
 - 타일이 너무 적으면(4개 거부, 6개 허용) `set-tiles`도 기본값으로 되돌아간다.
 - targetSdk 24 미만은 `--bypass-low-target-sdk-block`이 있어야 설치된다.
+- 앱에 `MANAGE_EXTERNAL_STORAGE`를 셸로 켜면 시스템이 앱을 종료한다. 배경화면은 셸 권한 서비스에서 읽는다.
+- `onServiceDisconnected` 안에서 바로 다시 바인드하면 연결되지 않는다. 잠시 뒤에 한다.
 
 ## 빌드
 `./gradlew :app:assembleDebug :app:testDebugUnitTest`

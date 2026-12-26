@@ -212,6 +212,7 @@ object Store {
                 engine.withoutScan(skipScan) {
                     engine.install(a.files.map { f -> ApkSource(f.name, f.length()) { f.inputStream() } }, InstallOptions(a.targetSdk, grantAll))
                 }
+                if (a.targetSdk < 23) engine.skipReview(a.pkg)
                 if (unlock) engine.allowRestricted(a.pkg)
                 ""
             } catch (e: Exception) {

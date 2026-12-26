@@ -60,6 +60,12 @@ class Engine(private val context: Context) {
         }
     }
 
+    /** Apps older than Android 6 otherwise open with a page asking to review permissions. */
+    suspend fun skipReview(pkg: String) {
+        val asked = runCatching { pm.getPackageInfo(pkg, PackageManager.GET_PERMISSIONS).requestedPermissions }.getOrNull().orEmpty()
+        if (asked.isNotEmpty()) Shell.run(asked.joinToString("; ") { "pm clear-permission-flags ${q(pkg)} ${q(it)} review-required >/dev/null 2>&1" })
+    }
+
     /** Lifts Android's "restricted setting" lock on accessibility and notification access for one app. */
     suspend fun allowRestricted(pkg: String) {
         if (Build.VERSION.SDK_INT < 33) return
@@ -112,6 +118,8 @@ class Engine(private val context: Context) {
         val listeners = components("enabled_notification_listeners")
         val exempt = Shell.run("cmd deviceidle whitelist").text.lines().filter { it.startsWith("user,") }.map { it.split(',')[1] }.toSet()
 
+        // Left behind if the app was killed in the middle of an earlier save.
+        tree.list(root).filter { it.isDir && UNFINISHED.containsMatchIn(it.name) && tree.list(it.uri).none { f -> f.name == INDEX } }.forEach { tree.delete(it.uri) }
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         val dir = tree.mkdir(root, "${Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "_")}-$stamp")
         try {
@@ -169,20 +177,10 @@ class Engine(private val context: Context) {
 
     private suspend fun components(key: String) = Shell.run("settings get secure $key").text.split(':').filter { "/" in it }
 
-    private suspend fun saveWallpapers(dir: Uri): List<String> {
-        if (Build.VERSION.SDK_INT >= 33) Shell.run("cmd appops set --uid ${context.packageName} MANAGE_EXTERNAL_STORAGE allow")
-        else Shell.run("pm grant ${context.packageName} android.permission.READ_EXTERNAL_STORAGE")
-        val manager = WallpaperManager.getInstance(context)
-        return try {
-            WALLPAPERS.filter { (name, which) ->
-                val fd = runCatching { manager.getWallpaperFile(which) }.getOrNull() ?: return@filter false // live wallpaper or none
-                android.os.ParcelFileDescriptor.AutoCloseInputStream(fd).use { input -> tree.write(tree.create(dir, name)).use { input.copyTo(it) } }
-                true
-            }.keys.toList()
-        } finally {
-            if (Build.VERSION.SDK_INT >= 33) Shell.run("cmd appops set --uid ${context.packageName} MANAGE_EXTERNAL_STORAGE default")
-        }
-    }
+    private suspend fun saveWallpapers(dir: Uri): List<String> = WALLPAPERS.filter { (name, which) ->
+        val image = try { Shell.wallpaper(which) } catch (e: ShellLost) { throw e } catch (_: Exception) { null }
+        image?.use { input -> tree.write(tree.create(dir, name)).use { input.copyTo(it) } } != null
+    }.keys.toList()
 
     fun write(dir: Uri, snapshot: Snapshot) {
         val file = tree.list(dir).find { it.name == INDEX }?.uri ?: tree.create(dir, INDEX)
@@ -204,6 +202,7 @@ class Engine(private val context: Context) {
             }
             install(apks, InstallOptions(app.targetSdk))
         }
+        if (app.targetSdk < 23) skipReview(app.pkg)
         val pkg = q(app.pkg)
         if (app.accessibility.isNotEmpty() || app.listeners.isNotEmpty()) runCatching { allowRestricted(app.pkg) }
         val commands = app.permissions.map { "pm grant $pkg ${q(it)}" } +
@@ -299,6 +298,7 @@ class Engine(private val context: Context) {
     }
 
     companion object {
+        private val UNFINISHED = Regex("""-\d{8}-\d{6}$""")
         val WALLPAPERS = linkedMapOf("wallpaper-home" to WallpaperManager.FLAG_SYSTEM, "wallpaper-lock" to WallpaperManager.FLAG_LOCK)
     }
 }

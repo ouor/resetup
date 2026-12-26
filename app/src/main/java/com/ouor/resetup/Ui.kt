@@ -83,13 +83,13 @@ fun Root() {
         view.keepScreenOn = busy
         onDispose { view.keepScreenOn = false }
     }
-    Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (val screen = Store.screen) {
             Screen.Home -> Home(shell)
             is Screen.Detail -> key(screen.saved.dir) { Detail(screen.saved, shell) }
             Screen.Progress -> Progress()
         }
-        SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 88.dp))
+        Box(contentAlignment = Alignment.BottomCenter) { SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = 88.dp)) }
     }
     Store.apk?.let { ApkSheet(it, shell) }
 }
@@ -184,7 +184,7 @@ private fun SavingCard(progress: Pair<Float, String>) = Column(
         Text(progress.second, Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis, color = MaterialTheme.colorScheme.onPrimaryContainer)
         Text("${(progress.first * 100).toInt()}%", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer)
     }
-    LinearProgressIndicator({ progress.first }, Modifier.fillMaxWidth())
+    LinearProgressIndicator({ progress.first }, Modifier.fillMaxWidth(), trackColor = MaterialTheme.colorScheme.surfaceContainerHighest, drawStopIndicator = {})
 }
 
 @Composable
@@ -216,9 +216,15 @@ private fun Detail(saved: Saved, shell: Shell.State) {
     val s = saved.snapshot
     val groups = remember { mutableStateMapOf<String, Group>().apply { s.apps.forEach { put(it.pkg, it.group) } } }
     val checked = remember { mutableStateMapOf<String, Boolean>() }
-    fun apply(preset: Preset) = s.apps.forEach { checked[it.pkg] = groups[it.pkg] in preset.groups }
+    // Two presets can pick the same apps, so remember which one was pressed.
+    var chosen by remember { mutableStateOf(if (s.apps.any { it.group == Group.Base }) Preset.Minimum else Preset.Full) }
+    fun apply(preset: Preset) {
+        chosen = preset
+        s.apps.forEach { checked[it.pkg] = groups[it.pkg] in preset.groups }
+    }
+    val ordered = remember { s.apps.sortedBy { it.group } }
     fun matches(preset: Preset) = s.apps.all { (checked[it.pkg] == true) == (groups[it.pkg] in preset.groups) }
-    remember { apply(if (s.apps.any { it.group == Group.Base }) Preset.Minimum else Preset.Full) }
+    remember { apply(chosen) }
     var wallpaper by remember { mutableStateOf(s.wallpapers.isNotEmpty()) }
     var tiles by remember { mutableStateOf(s.tiles.isNotEmpty()) }
     var settings by remember { mutableStateOf(s.settings.isNotEmpty()) }
@@ -243,7 +249,10 @@ private fun Detail(saved: Saved, shell: Shell.State) {
         if (shell != Shell.State.Ready) ShellCard(shell)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(Edge, 4.dp)) {
             Preset.entries.forEachIndexed { i, p ->
-                SegmentedButton(matches(p), { apply(p) }, SegmentedButtonDefaults.itemShape(i, Preset.entries.size, MaterialTheme.shapes.medium), icon = {}) { Text(p.label) }
+                SegmentedButton(
+                    p == chosen && matches(p), { apply(p) }, SegmentedButtonDefaults.itemShape(i, Preset.entries.size, MaterialTheme.shapes.medium), icon = {},
+                    colors = SegmentedButtonDefaults.colors(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer),
+                ) { Text(p.label) }
             }
         }
         LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
@@ -257,7 +266,7 @@ private fun Detail(saved: Saved, shell: Shell.State) {
                     Text(Formatter.formatShortFileSize(context, selected.sumOf { it.size }), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-            items(s.apps, { it.pkg }) { app ->
+            items(ordered, { it.pkg }) { app ->
                 Row(
                     Modifier.fillMaxWidth().toggleable(checked[app.pkg] == true, role = Role.Checkbox) { checked[app.pkg] = it }.padding(start = Edge, end = 12.dp).height(64.dp),
                     Arrangement.spacedBy(14.dp), Alignment.CenterVertically,
@@ -268,7 +277,7 @@ private fun Detail(saved: Saved, shell: Shell.State) {
                         Text(Formatter.formatShortFileSize(context, app.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     GroupTag(groups.getValue(app.pkg)) { g ->
-                        val was = Preset.entries.find(::matches)
+                        val was = chosen.takeIf(::matches)
                         groups[app.pkg] = g
                         was?.let(::apply) // keep the chosen preset meaning what it says
                     }
@@ -334,7 +343,7 @@ private fun Progress() {
             else BigButton("닫기") { Store.screen = Screen.Home }
         },
     ) {
-        LinearProgressIndicator({ if (steps.isEmpty()) 0f else finished.toFloat() / steps.size }, Modifier.fillMaxWidth().padding(horizontal = Edge), drawStopIndicator = {})
+        LinearProgressIndicator({ if (steps.isEmpty()) 0f else finished.toFloat() / steps.size }, Modifier.fillMaxWidth().padding(horizontal = Edge), trackColor = MaterialTheme.colorScheme.surfaceContainerHighest, drawStopIndicator = {})
         LazyColumn(state = list, contentPadding = PaddingValues(vertical = 8.dp)) {
             items(shown) { step ->
                 Row(Modifier.fillMaxWidth().padding(Edge, 8.dp).heightIn(min = 44.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
@@ -388,7 +397,7 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
         ToggleRow("이번만 Play 프로텍트 검사 생략", null, skipScan, !installing) { skipScan = it }
         // Always present so the button below never moves.
         Box(Modifier.fillMaxWidth().padding(horizontal = Edge).height(52.dp), Alignment.CenterStart) {
-            if (installing) LinearProgressIndicator(Modifier.fillMaxWidth())
+            if (installing) LinearProgressIndicator(Modifier.fillMaxWidth(), trackColor = MaterialTheme.colorScheme.surfaceContainerHighest)
             else if (!result.isNullOrEmpty()) Text(result, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         Row(Modifier.padding(Edge, 0.dp, Edge, 16.dp)) {

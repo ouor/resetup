@@ -8,3 +8,7 @@ probe/*.apk
 .kotlin/
 shizuku-apk/
 build.log
+*.idsig
+probe/clear/out/
+probe/clear/classes.dex
+probe/*.keystore

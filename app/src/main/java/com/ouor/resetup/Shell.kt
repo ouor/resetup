@@ -1,17 +1,23 @@
 package com.ouor.resetup
 
+import android.annotation.SuppressLint
+import android.app.WallpaperManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import androidx.annotation.Keep
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import rikka.shizuku.Shizuku
 import java.io.IOException
 import java.io.InputStream
@@ -21,7 +27,7 @@ import kotlin.system.exitProcess
 
 /** Runs inside the Shizuku process with shell (or root) rights. */
 @Keep
-class ShellService : IShell.Stub() {
+class ShellService(private val context: Context) : IShell.Stub() {
     override fun destroy() = exitProcess(0)
 
     override fun exec(command: String, stdin: ParcelFileDescriptor?, timeoutSec: Int): String {
@@ -45,6 +51,9 @@ class ShellService : IShell.Stub() {
         val code = if (timedOut) TIMEOUT else process.waitFor()
         return "$code\n${output.takeLast(MAX_OUTPUT)}" // a binder reply is limited to about 1 MB
     }
+
+    @SuppressLint("MissingPermission")
+    override fun wallpaper(which: Int): ParcelFileDescriptor? = WallpaperManager.getInstance(context).getWallpaperFile(which)
 
     companion object {
         const val TIMEOUT = 124
@@ -77,7 +86,9 @@ object Shell {
 
         override fun onServiceDisconnected(name: ComponentName) {
             service = null
-            refresh()
+            state.value = State.Connecting
+            // Shizuku drops the old connection right after this call, and a new bind made now would go with it.
+            Handler(Looper.getMainLooper()).postDelayed(::refresh, 300)
         }
     }
 
@@ -108,10 +119,19 @@ object Shell {
 
     private fun installed() = runCatching { context.packageManager.getPackageInfo(PACKAGE, 0) }.isSuccess
 
-    suspend fun run(command: String, timeoutSec: Int = 30): Output = withContext(Dispatchers.IO) { call(command, null, timeoutSec) }
+    /** Waits out a short reconnect instead of failing right away. */
+    private suspend fun ready(): IShell {
+        service?.takeIf { it.asBinder().pingBinder() }?.let { return it }
+        withContext(Dispatchers.Main) { refresh() }
+        withTimeoutOrNull(5_000) { state.first { it == State.Ready } }
+        return service ?: throw ShellLost()
+    }
+
+    suspend fun run(command: String, timeoutSec: Int = 30): Output = withContext(Dispatchers.IO) { call(ready(), command, null, timeoutSec) }
 
     /** Streams [input] into the command. A pipe is used because shell may not read our files directly. */
     suspend fun feed(command: String, input: InputStream, timeoutSec: Int = 600): Output = withContext(Dispatchers.IO) {
+        val shell = ready()
         coroutineScope {
             val (read, write) = ParcelFileDescriptor.createPipe()
             var readError: IOException? = null
@@ -125,16 +145,24 @@ object Shell {
                     }
                 }
             }
-            val result = read.use { call(command, it, timeoutSec) }
+            val result = read.use { call(shell, command, it, timeoutSec) }
             pump.join()
             readError?.let { throw it }
             result
         }
     }
 
-    private fun call(command: String, stdin: ParcelFileDescriptor?, timeoutSec: Int): Output {
+    suspend fun wallpaper(which: Int): InputStream? = withContext(Dispatchers.IO) {
+        try {
+            ready().wallpaper(which)?.let { ParcelFileDescriptor.AutoCloseInputStream(it) }
+        } catch (e: android.os.RemoteException) {
+            throw ShellLost()
+        }
+    }
+
+    private fun call(shell: IShell, command: String, stdin: ParcelFileDescriptor?, timeoutSec: Int): Output {
         val reply = try {
-            (service ?: throw ShellLost()).exec(command, stdin, timeoutSec)
+            shell.exec(command, stdin, timeoutSec)
         } catch (e: android.os.RemoteException) {
             throw ShellLost()
         }
