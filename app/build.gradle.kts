@@ -1,6 +1,13 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+}
+
+// Release signing, see signing/SIGNING.md. The key is not in git; without it the release APK is built unsigned.
+val ksProps = Properties().apply {
+    rootProject.file("signing/keystore.properties").takeIf { it.exists() }?.inputStream()?.use(::load)
 }
 
 android {
@@ -13,8 +20,17 @@ android {
         versionCode = 5
         versionName = "0.5.0"
     }
+    signingConfigs {
+        create("release") {
+            storeFile = rootProject.file("signing/release.p12")
+            storeType = "PKCS12"
+            storePassword = ksProps.getProperty("storePassword")
+            keyAlias = "release"
+            keyPassword = ksProps.getProperty("storePassword")
+        }
+    }
     buildTypes {
-        release { signingConfig = signingConfigs.getByName("debug") }
+        release { if (ksProps.containsKey("storePassword")) signingConfig = signingConfigs.getByName("release") }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_11

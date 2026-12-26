@@ -13,3 +13,5 @@ probe/clear/out/
 probe/clear/classes.dex
 probe/*.keystore
 third-party/
+signing/release.p12
+signing/keystore.properties

@@ -48,4 +48,6 @@
 - Android 8과 9에서는 직접 넣은 벨소리와 기본 앱 지정이 복원되지 않습니다.
 - 저장 폴더는 암호화하지 않습니다. 설치한 앱 목록과 APK가 그대로 들어 있습니다.
 
-<sub>직접 빌드하려면 JDK 21과 Android SDK를 갖추고 `./gradlew :app:assembleRelease`를 실행하세요. 구조와 플랫폼별 메모는 [docs/NOTES.md](docs/NOTES.md)에 있습니다.</sub>
+<sub>APK 서명 인증서 SHA-256: `9075f79f8cb38c235b16c9d9af26c204f55af9ec1633d97a22e96342fbb3da63`</sub>
+
+<sub>직접 빌드하려면 JDK 21과 Android SDK를 갖추고 `./gradlew :app:assembleDebug`를 실행하세요. 구조와 플랫폼별 메모는 [docs/NOTES.md](docs/NOTES.md)에 있습니다.</sub>
