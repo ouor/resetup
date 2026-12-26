@@ -73,6 +73,22 @@ class Engine(private val context: Context) {
         if (!r.ok || r.text.startsWith("Error")) throw Failure(explain(r))
     }
 
+    /** Turns accessibility and notification access on, which Settings would otherwise make the user do by hand. */
+    suspend fun enableAccess(pkg: String, accessibility: List<String>, listeners: List<String>) {
+        if (accessibility.isEmpty() && listeners.isEmpty()) return
+        runCatching { allowRestricted(pkg) } // absent on some systems; what matters is whether the access sticks below
+        for (id in listeners) check(Shell.run("cmd notification allow_listener ${q(id)}"))
+        if (accessibility.isNotEmpty()) {
+            val merged = (components("enabled_accessibility_services") + accessibility).distinct().joinToString(":")
+            check(Shell.run("settings put secure enabled_accessibility_services ${q(merged)} && settings put secure accessibility_enabled 1"))
+        }
+        delay(500)
+        if (!components("enabled_accessibility_services").containsAll(accessibility)) throw Failure("접근성은 시스템이 거부했습니다")
+        if (!components("enabled_notification_listeners").containsAll(listeners)) throw Failure("알림 접근은 시스템이 거부했습니다")
+    }
+
+    suspend fun exemptFromBattery(pkg: String) { Shell.run("cmd deviceidle whitelist ${q("+$pkg")}") }
+
     /** Skips the scan of shell installs for the duration of [block] only, then puts the old value back. */
     suspend fun <T> withoutScan(skip: Boolean, block: suspend () -> T): T {
         if (!skip) return block()
@@ -204,20 +220,15 @@ class Engine(private val context: Context) {
         }
         if (app.targetSdk < 23) skipReview(app.pkg)
         val pkg = q(app.pkg)
-        if (app.accessibility.isNotEmpty() || app.listeners.isNotEmpty()) runCatching { allowRestricted(app.pkg) }
         val commands = app.permissions.map { "pm grant $pkg ${q(it)}" } +
             app.ops.filter { it in OPS }.map { "cmd appops set $pkg $it allow" } +
-            app.listeners.map { "cmd notification allow_listener ${q(it)}" } +
             listOfNotNull("cmd deviceidle whitelist ${q("+" + app.pkg)}".takeIf { app.batteryExempt })
         if (commands.isNotEmpty()) {
             val r = Shell.run(commands.joinToString("; ") { "$it >/dev/null 2>&1 || echo FAILED" }, 60)
             val failed = r.text.lines().count { it == "FAILED" }
             if (failed > 0) notes += "권한 ${failed}개는 허용되지 않음"
         }
-        if (app.accessibility.isNotEmpty()) {
-            val merged = (components("enabled_accessibility_services") + app.accessibility).distinct().joinToString(":")
-            check(Shell.run("settings put secure enabled_accessibility_services ${q(merged)} && settings put secure accessibility_enabled 1"))
-        }
+        enableAccess(app.pkg, app.accessibility, app.listeners)
         return notes.joinToString(", ").ifEmpty { null }
     }
 

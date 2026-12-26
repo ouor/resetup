@@ -1,7 +1,9 @@
 package com.ouor.resetup
 
+import android.Manifest
 import android.app.Application
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -36,7 +38,9 @@ class Step(val label: String, val icon: Uri?, val run: suspend () -> String?) {
     var note by mutableStateOf<String?>(null)
 }
 
-class PickedApk(val files: List<File>, val pkg: String, val label: String, val version: String, val targetSdk: Int, val installed: String?, val icon: android.graphics.drawable.Drawable?)
+class PickedApk(val files: List<File>, val pkg: String, val label: String, val version: String, val targetSdk: Int, val installed: String?, val icon: android.graphics.drawable.Drawable?,
+    val accessibility: List<String>, val listeners: List<String>, val battery: Boolean,
+)
 
 sealed interface Screen {
     data object Home : Screen
@@ -193,16 +197,19 @@ object Store {
         val files = uris.mapIndexed { i, uri -> File(dir, "$i.apk").also { f -> engine.tree.read(uri).use { input -> f.outputStream().use { input.copyTo(it) } } } }
         val pm = app.packageManager
         // Of a split set only the base APK can be read on its own.
-        val info = files.firstNotNullOfOrNull { f -> pm.getPackageArchiveInfo(f.path, 0)?.also { it.applicationInfo?.apply { sourceDir = f.path; publicSourceDir = f.path } } }
+        val info = files.firstNotNullOfOrNull { f -> pm.getPackageArchiveInfo(f.path, PackageManager.GET_SERVICES or PackageManager.GET_PERMISSIONS)?.also { it.applicationInfo?.apply { sourceDir = f.path; publicSourceDir = f.path } } }
             ?: throw Failure("읽을 수 없는 APK입니다")
         val ai = info.applicationInfo!!
+        fun services(permission: String) = info.services.orEmpty().filter { it.permission == permission }.map { "${info.packageName}/${it.name}" }
         return PickedApk(
             files, info.packageName, ai.loadLabel(pm).toString(), info.versionName.orEmpty(), ai.targetSdkVersion,
             runCatching { pm.getPackageInfo(info.packageName, 0).versionName.orEmpty() }.getOrNull(), runCatching { ai.loadIcon(pm) }.getOrNull(),
+            services(Manifest.permission.BIND_ACCESSIBILITY_SERVICE), services(Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE),
+            Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in info.requestedPermissions.orEmpty(),
         )
     }
 
-    fun installApk(grantAll: Boolean, unlock: Boolean, skipScan: Boolean) {
+    fun installApk(grantAll: Boolean, access: Boolean, battery: Boolean, skipScan: Boolean) {
         val a = apk ?: return
         if (installing) return
         installing = true
@@ -213,7 +220,8 @@ object Store {
                     engine.install(a.files.map { f -> ApkSource(f.name, f.length()) { f.inputStream() } }, InstallOptions(a.targetSdk, grantAll))
                 }
                 if (a.targetSdk < 23) engine.skipReview(a.pkg)
-                if (unlock) engine.allowRestricted(a.pkg)
+                if (battery && a.battery) engine.exemptFromBattery(a.pkg)
+                if (access) engine.enableAccess(a.pkg, a.accessibility, a.listeners)
                 ""
             } catch (e: Exception) {
                 e.userMessage()

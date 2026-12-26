@@ -375,7 +375,8 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
     val installing = Store.installing
     val result = Store.installResult
     var grant by remember(apk) { mutableStateOf(true) }
-    var unlock by remember(apk) { mutableStateOf(false) }
+    var access by remember(apk) { mutableStateOf(false) }
+    var battery by remember(apk) { mutableStateOf(false) }
     var skipScan by remember(apk) { mutableStateOf(false) }
     val activity = LocalActivity.current
     val busy by rememberUpdatedState(installing)
@@ -393,7 +394,9 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
         Spacer(Modifier.height(12.dp))
         if (shell != Shell.State.Ready) ShellCard(shell)
         ToggleRow("모든 권한 허용", null, grant, !installing) { grant = it }
-        if (android.os.Build.VERSION.SDK_INT >= 33) ToggleRow("접근성·알림 접근 제한 해제", null, unlock, !installing) { unlock = it }
+        val accessLabel = listOfNotNull("접근성".takeIf { apk.accessibility.isNotEmpty() }, "알림 접근".takeIf { apk.listeners.isNotEmpty() }).joinToString("·")
+        if (accessLabel.isNotEmpty()) ToggleRow("$accessLabel 켜기", null, access, !installing) { access = it }
+        if (apk.battery) ToggleRow("배터리 최적화 제외", null, battery, !installing) { battery = it }
         ToggleRow("이번만 Play 프로텍트 검사 생략", null, skipScan, !installing) { skipScan = it }
         // Always present so the button below never moves.
         Box(Modifier.fillMaxWidth().padding(horizontal = Edge).height(52.dp), Alignment.CenterStart) {
@@ -407,7 +410,7 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
                     launch?.let { runCatching { activity?.startActivity(it) } }
                     Store.apk = null
                 }
-            } else BigButton("설치", !installing && shell == Shell.State.Ready) { Store.installApk(grant, unlock, skipScan) }
+            } else BigButton("설치", !installing && shell == Shell.State.Ready) { Store.installApk(grant, access, battery, skipScan) }
         }
     }
 }
