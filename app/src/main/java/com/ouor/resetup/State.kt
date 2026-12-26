@@ -33,7 +33,9 @@ class Saved(val dir: Uri, val snapshot: Snapshot, val files: Map<String, Doc>)
 
 enum class Status { Waiting, Running, Done, Failed }
 
-class Step(val label: String, val icon: Uri?, val run: suspend () -> String?) {
+class Choice(var wallpaper: Boolean, var sounds: Boolean, var tiles: Boolean, var settings: Boolean, var defaults: Boolean, var disabled: Boolean, var removed: Boolean)
+
+class Step(val label: String, val icon: Uri?, val drawable: android.graphics.drawable.Drawable? = null, val run: suspend () -> String?) {
     var status by mutableStateOf(Status.Waiting)
     var note by mutableStateOf<String?>(null)
 }
@@ -46,6 +48,7 @@ sealed interface Screen {
     data object Home : Screen
     class Detail(val saved: Saved) : Screen
     data object Progress : Screen
+    data object SystemApps : Screen
 }
 
 /** App-wide state. Lives in the process, so rotation or leaving the screen does not interrupt a restore. */
@@ -140,15 +143,29 @@ object Store {
         }
     }
 
-    fun restore(saved: Saved, apps: List<AppEntry>, wallpaper: Boolean, tiles: Boolean, settings: Boolean, defaults: Boolean) {
+    fun restore(saved: Saved, apps: List<AppEntry>, choice: Choice) {
         val s = saved.snapshot
         steps.clear()
+        // First, to free space for what follows.
+        if (choice.removed) steps += Step("선탑재 앱 제거", null) { engine.systemApps.restoreRemoved(s.removed - apps.map { it.pkg }.toSet()) }
         apps.mapTo(steps) { a -> Step(a.label, saved.files["${a.pkg}.png"]?.uri) { engine.restoreApp(a, saved.files) } }
         // After the apps: tiles, keyboards and default apps may belong to them.
-        if (settings) steps += Step("설정", null) { engine.restoreSettings(s.settings) }
-        if (defaults) steps += Step("기본 앱과 키보드", null) { engine.restoreDefaults(s) }
-        if (tiles) steps += Step("상태 표시줄 타일", null) { engine.restoreTiles(s.tiles) }
-        if (wallpaper) steps += Step("배경화면", null) { engine.restoreWallpaper(s.wallpapers, saved.files) }
+        if (choice.settings) steps += Step("설정", null) { engine.restoreSettings(s.settings) }
+        if (choice.defaults) steps += Step("기본 실행 앱과 키보드", null) { engine.restoreDefaults(s) }
+        // After the defaults, so an app that has just been replaced can be turned off.
+        if (choice.disabled) steps += Step("기본 앱 끄기", null) { engine.systemApps.restoreDisabled(s.disabled) }
+        if (choice.sounds) steps += Step("벨소리·알림음·알람음", null) { engine.sounds.restore(s.sounds, saved.files) }
+        if (choice.tiles) steps += Step("상태 표시줄 타일", null) { engine.restoreTiles(s.tiles) }
+        if (choice.wallpaper) steps += Step("배경화면", null) { engine.restoreWallpaper(s.wallpapers, saved.files) }
+        screen = Screen.Progress
+        runSteps()
+    }
+
+    fun cleanUp(apps: List<SystemApp>) {
+        steps.clear()
+        apps.mapTo(steps) { a -> Step(a.label, null, a.icon) {
+            if (a.removable) { engine.systemApps.remove(a.pkg); "제거함" } else { engine.systemApps.setEnabled(a.pkg, false); "껐음" }
+        } }
         screen = Screen.Progress
         runSteps()
     }

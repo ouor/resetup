@@ -35,6 +35,9 @@ data class Snapshot(
     val keyboards: List<String>,
     val keyboard: String,
     val wallpapers: List<String>,
+    val sounds: List<Sound> = emptyList(),
+    val disabled: List<String> = emptyList(),
+    val removed: List<String> = emptyList(),
 ) {
     fun toJson(): String = JSONObject().apply {
         put("format", 1)
@@ -50,6 +53,8 @@ data class Snapshot(
         }))
         put("tiles", JSONArray(tiles)); put("settings", JSONObject(settings)); put("roles", JSONObject(roles))
         put("keyboards", JSONArray(keyboards)); put("keyboard", keyboard); put("wallpapers", JSONArray(wallpapers))
+        put("sounds", JSONArray(sounds.map { JSONObject().put("type", it.type).put("title", it.title).put("name", it.name) }))
+        put("disabled", JSONArray(disabled)); put("removed", JSONArray(removed))
     }.toString(1)
 
     companion object {
@@ -66,6 +71,7 @@ data class Snapshot(
                     )
                 },
                 strings("tiles"), map("settings"), map("roles"), strings("keyboards"), optString("keyboard"), strings("wallpapers"),
+                optJSONArray("sounds")?.objects().orEmpty().map { Sound(it.getString("type"), it.getString("title"), it.getString("name")) }, strings("disabled"), strings("removed"),
             )
         }
 

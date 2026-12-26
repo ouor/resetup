@@ -6,9 +6,14 @@ import org.junit.Test
 class SnapshotTest {
     @Test fun roundTrip() {
         val app = AppEntry("a.b", "앱 \"이름\"", 5_000_000_000, "1.0", 22, listOf(ApkFile("a.b__0.apk", 9)), listOf("p"), listOf("PROJECT_MEDIA"), listOf("a.b/.A"), emptyList(), true, Group.Offline)
-        val s = Snapshot("LG V50", "15", 1, listOf(app), listOf("internet", "custom(a.b/.T)"), mapOf("night" to "yes"), mapOf("SMS" to "a.b"), listOf("k/.I"), "k/.I", listOf("wallpaper-home"))
+        val s = Snapshot("LG V50", "15", 1, listOf(app), listOf("internet", "custom(a.b/.T)"), mapOf("night" to "yes"), mapOf("SMS" to "a.b"), listOf("k/.I"), "k/.I", listOf("wallpaper-home"), listOf(Sound("ringtone", "Orion", "Orion.ogg"), Sound("alarm", "", "")), listOf("com.x"))
         assertEquals(s.toJson(), Snapshot.parse(s.toJson()).toJson())
         assertEquals(Group.Offline, Snapshot.parse(s.toJson()).apps.single().group)
+    }
+
+    @Test fun readsOlderSaves() {
+        val old = """{"format":1,"device":"d","android":"15","time":1,"apps":[]}"""
+        assertTrue(Snapshot.parse(old).run { sounds.isEmpty() && disabled.isEmpty() })
     }
 
     @Test fun ops() = assertEquals(

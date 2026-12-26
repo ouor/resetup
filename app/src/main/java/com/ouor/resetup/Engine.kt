@@ -32,6 +32,8 @@ const val INDEX = "snapshot.json"
 class Engine(private val context: Context) {
     private val pm: PackageManager = context.packageManager
     val tree = Tree(context.contentResolver)
+    val sounds = Sounds(context, tree)
+    val systemApps = SystemApps(context)
 
     // ---- Installing ----
 
@@ -144,6 +146,8 @@ class Engine(private val context: Context) {
         val dir = tree.mkdir(root, "${Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "_")}-$stamp")
         try {
             val wallpapers = saveWallpapers(dir)
+            val savedSounds = sounds.save(dir)
+            val disabled = systemApps.disabled()
             val total = packages.sumOf { p -> p.apks().sumOf { it.length() } }.coerceAtLeast(1)
             var copied = 0L
             val apps = packages.map { p ->
@@ -176,7 +180,7 @@ class Engine(private val context: Context) {
                     p.packageName in exempt, groups[p.packageName] ?: Group.Rest,
                 )
             }
-            write(dir, Snapshot("${Build.MANUFACTURER} ${Build.MODEL}", Build.VERSION.RELEASE, System.currentTimeMillis(), apps, tiles, settings, roles, keyboards, keyboard, wallpapers))
+            write(dir, Snapshot("${Build.MANUFACTURER} ${Build.MODEL}", Build.VERSION.RELEASE, System.currentTimeMillis(), apps, tiles, settings, roles, keyboards, keyboard, wallpapers, savedSounds, disabled, systemApps.removed()))
             saveStarters(root)
             dir
         } catch (e: Throwable) {

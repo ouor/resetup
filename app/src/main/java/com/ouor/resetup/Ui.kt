@@ -2,6 +2,7 @@ package com.ouor.resetup
 
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.text.format.DateUtils
 import android.text.format.Formatter
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material.icons.Icons
@@ -39,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private val Light = lightColorScheme(
@@ -88,6 +92,7 @@ fun Root() {
             Screen.Home -> Home(shell)
             is Screen.Detail -> key(screen.saved.dir) { Detail(screen.saved, shell) }
             Screen.Progress -> Progress()
+            Screen.SystemApps -> SystemAppsScreen(shell)
         }
         Box(contentAlignment = Alignment.BottomCenter) { SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = 88.dp)) }
     }
@@ -127,7 +132,10 @@ private fun Home(shell: Shell.State) {
     val saving = Store.saving
     Page(
         "리셋업", null,
-        actions = { if (Store.folder != null) TextButton({ pickFolder.launch(Store.folder) }, enabled = saving == null) { Text("폴더 변경") } },
+        actions = {
+            TextButton({ Store.screen = Screen.SystemApps }, enabled = saving == null && shell == Shell.State.Ready) { Text("기본 앱 정리") }
+            if (Store.folder != null) TextButton({ pickFolder.launch(Store.folder) }, enabled = saving == null) { Text("폴더 변경") }
+        },
         bottom = {
             BigButton("APK 설치", saving == null, primary = false) { pickApk.launch(arrayOf("application/vnd.android.package-archive", "application/octet-stream")) }
             if (saving == null) BigButton("지금 상태 저장", Store.folder != null && shell == Shell.State.Ready) { Store.save() }
@@ -229,20 +237,29 @@ private fun Detail(saved: Saved, shell: Shell.State) {
     var tiles by remember { mutableStateOf(s.tiles.isNotEmpty()) }
     var settings by remember { mutableStateOf(s.settings.isNotEmpty()) }
     var defaults by remember { mutableStateOf(true) }
+    var sounds by remember { mutableStateOf(s.sounds.isNotEmpty()) }
+    var disabled by remember { mutableStateOf(s.disabled.isNotEmpty()) }
+    // Only what this phone still has; on another phone there may be nothing to remove.
+    val unwanted = remember { s.removed.filter(Store.engine.systemApps::isRemovable) }
+    var removed by remember { mutableStateOf(unwanted.isNotEmpty()) }
+    var confirming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val leave = {
         if (s.apps.any { groups[it.pkg] != it.group }) Store.setGroups(saved, groups.toMap())
         Store.screen = Screen.Home
     }
     val selected = s.apps.filter { checked[it.pkg] == true }
+    fun start() {
+        if (s.apps.any { groups[it.pkg] != it.group }) Store.setGroups(saved, groups.toMap())
+        Store.restore(saved, selected, Choice(wallpaper, sounds, tiles, settings, defaults, disabled, removed))
+    }
     val context = LocalContext.current
     Page(
         s.device, leave,
         actions = { IconButton({ deleting = true }) { Icon(Icons.Default.Delete, "삭제") } },
         bottom = {
-            BigButton("복원", shell == Shell.State.Ready && (selected.isNotEmpty() || wallpaper || tiles || settings || defaults)) {
-                if (s.apps.any { groups[it.pkg] != it.group }) Store.setGroups(saved, groups.toMap())
-                Store.restore(saved, selected, wallpaper, tiles, settings, defaults)
+            BigButton("복원", shell == Shell.State.Ready && (selected.isNotEmpty() || wallpaper || sounds || tiles || settings || defaults || disabled || removed)) {
+                if (removed) confirming = true else start()
             }
         },
     ) {
@@ -257,9 +274,12 @@ private fun Detail(saved: Saved, shell: Shell.State) {
         }
         LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
             if (s.wallpapers.isNotEmpty()) item { ToggleRow("배경화면", null, wallpaper) { wallpaper = it } }
+            if (s.sounds.isNotEmpty()) item { ToggleRow("벨소리·알림음·알람음", null, sounds) { sounds = it } }
             if (s.tiles.isNotEmpty()) item { ToggleRow("상태 표시줄 타일", "${s.tiles.size}개", tiles) { tiles = it } }
             if (s.settings.isNotEmpty()) item { ToggleRow("설정", "${s.settings.size}개", settings) { settings = it } }
-            item { ToggleRow("기본 앱과 키보드", null, defaults) { defaults = it } }
+            item { ToggleRow("기본 실행 앱과 키보드", null, defaults) { defaults = it } }
+            if (s.disabled.isNotEmpty()) item { ToggleRow("기본 앱 끄기", "${s.disabled.size}개", disabled) { disabled = it } }
+            if (unwanted.isNotEmpty()) item { ToggleRow("선탑재 앱 제거", "${unwanted.size}개", removed) { removed = it } }
             item {
                 Row(Modifier.fillMaxWidth().padding(Edge, 20.dp, Edge, 6.dp)) {
                     Text("앱 ${selected.size} / ${s.apps.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -286,6 +306,7 @@ private fun Detail(saved: Saved, shell: Shell.State) {
             }
         }
     }
+    if (confirming) RemoveDialog(unwanted - selected.map { it.pkg }.toSet(), { confirming = false }) { confirming = false; start() }
     if (deleting) AlertDialog(
         { deleting = false },
         confirmButton = { TextButton({ deleting = false; Store.delete(saved) }) { Text("삭제", color = MaterialTheme.colorScheme.error) } },
@@ -321,6 +342,80 @@ private fun ToggleRow(label: String, detail: String?, value: Boolean, enabled: B
     Switch(value, null, enabled = enabled)
 }
 
+// ---- Built-in apps ----
+
+@Composable
+private fun SystemAppsScreen(shell: Shell.State) {
+    val source = Store.engine.systemApps
+    val scope = rememberCoroutineScope()
+    var apps by remember { mutableStateOf<List<SystemApp>?>(null) }
+    val picked = remember { mutableStateMapOf<String, Boolean>() }
+    var confirming by remember { mutableStateOf(false) }
+    suspend fun load() { apps = try { source.list() } catch (e: Exception) { Store.error = e.userMessage(); emptyList() } }
+    LaunchedEffect(shell == Shell.State.Ready) { if (shell == Shell.State.Ready) load() }
+    val removable = apps.orEmpty().filter { it.removable }
+    val on = apps.orEmpty().filter { !it.removable && it.enabled }
+    val off = apps.orEmpty().filter { !it.removable && !it.enabled }
+    val removing = removable.filter { picked[it.pkg] == true }
+    val turningOff = on.filter { picked[it.pkg] == true }
+    val label = listOfNotNull("${removing.size}개 제거".takeIf { removing.isNotEmpty() }, "${turningOff.size}개 끄기".takeIf { turningOff.isNotEmpty() }).joinToString(", ")
+    Page(
+        "기본 앱 정리", { Store.screen = Screen.Home },
+        bottom = {
+            BigButton(label.ifEmpty { "정리" }, label.isNotEmpty() && shell == Shell.State.Ready) {
+                if (removing.isEmpty()) Store.cleanUp(turningOff) else confirming = true
+            }
+        },
+    ) {
+        if (shell != Shell.State.Ready) ShellCard(shell)
+        if (apps == null) Center { CircularProgressIndicator() }
+        else LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
+            for ((title, group) in listOf("제거 가능" to removable, "끄기만 가능" to on)) {
+                if (group.isEmpty()) continue
+                item(title) {
+                    val all = group.all { picked[it.pkg] == true }
+                    Row(Modifier.fillMaxWidth().padding(start = Edge, end = 8.dp).height(52.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("$title ${group.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton({ group.forEach { picked[it.pkg] = !all } }) { Text(if (all) "선택 해제" else "모두 선택") }
+                    }
+                }
+                items(group, { it.pkg }) { app ->
+                    SystemAppRow(app, Modifier.toggleable(picked[app.pkg] == true, role = Role.Checkbox) { picked[app.pkg] = it }) { Checkbox(picked[app.pkg] == true, null, Modifier.padding(horizontal = 12.dp)) }
+                }
+            }
+            if (off.isNotEmpty()) item("off") {
+                Text("꺼진 앱 ${off.size}", Modifier.padding(Edge, 20.dp, Edge, 6.dp), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            items(off, { it.pkg }) { app ->
+                SystemAppRow(app, Modifier) {
+                    TextButton({ scope.launch { try { source.setEnabled(app.pkg, true); load() } catch (e: Exception) { Store.error = e.userMessage() } } }) { Text("켜기") }
+                }
+            }
+        }
+    }
+    if (confirming) RemoveDialog(removing.map { it.label }, { confirming = false }) { confirming = false; Store.cleanUp(removing + turningOff) }
+}
+
+@Composable
+private fun RemoveDialog(names: List<String>, onDismiss: () -> Unit, onConfirm: () -> Unit) = AlertDialog(
+    onDismiss,
+    confirmButton = { TextButton(onConfirm) { Text("제거", color = MaterialTheme.colorScheme.error) } },
+    dismissButton = { TextButton(onDismiss) { Text("취소") } },
+    title = { Text("앱 ${names.size}개를 제거할까요?") },
+    text = { Text(names.joinToString() + "\n\n앱 데이터도 지워지며, 다시 쓰려면 새로 설치해야 합니다.", Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState())) },
+)
+
+@Composable
+private fun SystemAppRow(app: SystemApp, modifier: Modifier, end: @Composable () -> Unit) =
+    Row(modifier.fillMaxWidth().padding(start = Edge, end = 8.dp).height(64.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
+        DrawableIcon(app.icon, 40.dp)
+        Column(Modifier.weight(1f)) {
+            Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(app.pkg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        end()
+    }
+
 // ---- Progress ----
 
 @Composable
@@ -348,6 +443,7 @@ private fun Progress() {
             items(shown) { step ->
                 Row(Modifier.fillMaxWidth().padding(Edge, 8.dp).heightIn(min = 44.dp), Arrangement.spacedBy(14.dp), Alignment.CenterVertically) {
                     if (step.icon != null) AppIcon(step.icon, 36.dp)
+                    else if (step.drawable != null) DrawableIcon(step.drawable, 36.dp)
                     else Box(Modifier.size(36.dp).clip(MaterialTheme.shapes.small).background(MaterialTheme.colorScheme.surfaceVariant), Alignment.Center) { Icon(Icons.Default.Settings, null, Modifier.size(20.dp)) }
                     Column(Modifier.weight(1f)) {
                         Text(step.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -389,8 +485,7 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy || it != SheetValue.Hidden })
     ModalBottomSheet({ if (!installing) Store.apk = null }, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         Row(Modifier.padding(horizontal = Edge), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
-            val icon = remember(apk) { runCatching { apk.icon?.toBitmap(144, 144)?.asImageBitmap() }.getOrNull() }
-            Picture(icon, 56.dp)
+            DrawableIcon(apk.icon, 56.dp)
             Column {
                 Text(apk.label, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                 Text(if (apk.installed == null) apk.version else "${apk.installed} → ${apk.version}", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -423,6 +518,10 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
 }
 
 // ---- Icons ----
+
+@Composable
+private fun DrawableIcon(drawable: Drawable?, size: Dp) =
+    Picture(remember(drawable) { runCatching { drawable?.toBitmap(144, 144)?.asImageBitmap() }.getOrNull() }, size)
 
 @Composable
 private fun AppIcon(uri: Uri?, size: Dp) {

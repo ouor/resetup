@@ -10,6 +10,8 @@
 - `Shell.kt` Shizuku 연결, 명령 실행, 스트림 전송
 - `Engine.kt` 저장, 복원, 설치에 쓰는 명령 전부
 - `Snapshot.kt` 저장 형식(JSON), 옮길 설정 목록, 오류 문구
+- `Sounds.kt` 벨소리, 알림음, 알람음
+- `SystemApps.kt` 선탑재 앱 제거와 끄기
 - `Tree.kt` SAF 폴더 접근
 - `WirelessTile.kt` 무선 디버깅 타일
 - `State.kt`, `Ui.kt` 상태와 화면
@@ -22,6 +24,7 @@
 - `onServiceDisconnected` 안에서 바로 다시 바인드하면 연결되지 않는다. 잠시 뒤에 한다.
 - 셸로 설치해도 `verifier_verify_adb_installs`가 1이면 Play 프로텍트와 개발자 인증 검사가 실행된다. 설치자가 `com.android.shell`로 기록되며 DroidPod v0.14.0과 PlainApp v4.0.17은 통과했다(2026-12-26, Android 15).
 - `uiautomator`는 실행되는 동안 다른 접근성 서비스를 끊는다. 접근성 상태는 `dumpsys accessibility`로 확인한다.
+- 벨소리는 미디어 DB 번호로 저장되어 초기화하면 바뀐다. 음원 파일을 저장해 두고 이름과 크기로 찾거나 새로 등록한다.
 
 ## 빌드
 `./gradlew :app:assembleDebug :app:testDebugUnitTest`
