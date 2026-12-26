@@ -1,36 +1,51 @@
 # 리셋업
 
-초기화한 안드로이드 기기를 원래 쓰던 상태로 되돌리는 앱. Shizuku를 통해 셸 명령으로 동작하며 구글 로그인이 필요 없다.
+초기화한 안드로이드 폰을 쓰던 상태로 되돌리는 앱입니다. 구글 로그인도 루팅도 필요 없습니다.
 
-## 초기화한 뒤
-1. 저장 폴더의 `2-shizuku.apk`, `1-resetup.apk`를 설치하고 Shizuku를 켠다.
-2. 리셋업에서 저장 폴더를 고르고, 저장된 상태를 열어 **복원**을 누른다.
+<table>
+<tr>
+<td align="center"><img src="docs/images/restore.webp" width="230"><br>골라서 복원</td>
+<td align="center"><img src="docs/images/cleanup.webp" width="230"><br>기본 앱 한 번에 정리</td>
+<td align="center"><img src="docs/images/install.webp" width="230"><br>권한까지 켜서 설치</td>
+</tr>
+</table>
 
-## 구조
-- `Shell.kt` Shizuku 연결, 명령 실행, 스트림 전송
-- `Engine.kt` 저장, 복원, 설치에 쓰는 명령 전부
-- `Snapshot.kt` 저장 형식(JSON), 옮길 설정 목록, 오류 문구
-- `Sounds.kt` 벨소리, 알림음, 알람음
-- `SystemApps.kt` 선탑재 앱 제거와 끄기
-- `Tree.kt` SAF 폴더 접근
-- `WirelessTile.kt` 무선 디버깅 타일
-- `WorkService.kt` 저장, 복원, 설치하는 동안 앱이 멈추지 않게 하는 서비스
-- `State.kt`, `Ui.kt` 상태와 화면
+## 돌아오는 것
 
-## 확인한 사실
-- Android 15에서 `settings put secure sysui_qs_tiles`는 시스템이 즉시 되돌린다. `cmd statusbar set-tiles`를 쓴다.
-- 타일이 너무 적으면(4개 거부, 6개 허용) `set-tiles`도 기본값으로 되돌아간다.
-- targetSdk 24 미만은 `--bypass-low-target-sdk-block`이 있어야 설치된다.
-- 앱에 `MANAGE_EXTERNAL_STORAGE`를 셸로 켜면 시스템이 앱을 종료한다. 배경화면은 셸 권한 서비스에서 읽는다.
-- `onServiceDisconnected` 안에서 바로 다시 바인드하면 연결되지 않는다. 잠시 뒤에 한다.
-- 셸로 설치해도 `verifier_verify_adb_installs`가 1이면 Play 프로텍트와 개발자 인증 검사가 실행된다. 설치자가 `com.android.shell`로 기록되며 DroidPod v0.14.0과 PlainApp v4.0.17은 통과했다(2026-12-26, Android 15).
-- `uiautomator`는 실행되는 동안 다른 접근성 서비스를 끊는다. 접근성 상태는 `dumpsys accessibility`로 확인한다.
-- 벨소리는 미디어 DB 번호로 저장되어 초기화하면 바뀐다. 음원 파일을 저장해 두고 이름과 크기로 찾거나 새로 등록한다.
-- `cmd role get-role-holders`는 Android 14부터 있다. 지금 쓰는 홈, 전화, 문자 앱은 공개 API로 확인한다.
+| | |
+|---|---|
+| 앱 | APK와 허용해 둔 권한. 접근성, 알림 접근, 배터리 최적화 제외도 포함합니다. |
+| 화면과 소리 | 배경화면, 빠른 설정 타일, 벨소리·알림음·알람음 |
+| 설정 | 화면 꺼짐 시간, 글자 크기, 내비게이션 방식, 다크 모드 등 21가지 |
+| 기본 앱 | 홈, 브라우저, 전화, 문자, 키보드 지정과 제거하거나 꺼 둔 기본 앱 |
 
-## 저장 폴더
-- `snapshot.json`은 한 번 쓰면 고치지 않는다. 묶음은 `groups.json`에 따로 둔다.
-- 저장하는 동안에만 `resetup-unfinished`가 있다. 이 표시가 있고 `snapshot.json`이 없는 폴더만 다음 저장 때 지운다.
+**앱 속 데이터와 로그인은 돌아오지 않습니다.** 대화 내용, 게임 기록, 인증서는 각 앱에서 따로 백업하세요.
 
-## 빌드
-`./gradlew :app:assembleDebug :app:testDebugUnitTest`
+## 쓰는 법
+
+[Shizuku](https://github.com/RikkaApps/Shizuku/releases/latest)가 켜져 있어야 합니다. PC 없이 앱에 adb 권한을 빌려주는 앱입니다. Android 11부터는 Shizuku 안내에 따라 무선 디버깅으로 켜고, 그보다 낮으면 PC가 한 번 필요합니다. 폰을 다시 시작하면 다시 켜야 합니다.
+
+**초기화하기 전**
+1. [resetup-0.5.0.apk](https://github.com/ouor/resetup/releases/latest)를 설치합니다.
+2. 저장 폴더를 **SD카드나 USB 메모리**에 고르고 `지금 상태 저장`을 누릅니다. 폰 안에 저장하면 초기화할 때 같이 지워집니다.
+
+**초기화한 뒤**
+1. 저장 폴더에 함께 들어 있는 `2-shizuku.apk`와 `1-resetup.apk`를 설치하고 Shizuku를 켭니다.
+2. 같은 폴더를 고르고, 저장된 상태를 열어 `복원`을 누릅니다.
+
+앱마다 `기본`, `오프라인`, `나머지`로 묶어 두면 다음부터는 필요한 묶음만 골라 복원할 수 있습니다.
+
+## 이럴 때도 씁니다
+
+- **폰에서 설치가 막히는 APK:** 문자, 화면 공유, 접근성을 쓰는 앱이나 오래된 안드로이드용 앱을 `APK 설치`로 엽니다. 권한도 한 번에 켤 수 있습니다.
+- **기본 앱 정리:** 제거할 수 있는 앱은 제거하고, 나머지는 끕니다. 직접 설치한 앱도 `제거 가능`에 나오니 `모두 선택`은 초기화 직후에만 쓰세요.
+- **무선 디버깅 타일:** 개발자 옵션에 들어가지 않고 빠른 설정에서 켜고 끕니다.
+
+## 알아둘 점
+
+- Android 15(LineageOS)에서 확인했습니다. 삼성과 샤오미, Android 14 이하는 아직 시험하지 못했습니다.
+- 샤오미는 개발자 옵션의 `USB를 통해 설치`와 `USB 디버깅(보안 설정)`도 켜야 할 수 있습니다.
+- Android 8과 9에서는 직접 넣은 벨소리와 기본 앱 지정이 복원되지 않습니다.
+- 저장 폴더는 암호화하지 않습니다. 설치한 앱 목록과 APK가 그대로 들어 있습니다.
+
+<sub>직접 빌드하려면 JDK 21과 Android SDK를 갖추고 `./gradlew :app:assembleRelease`를 실행하세요. 구조와 플랫폼별 메모는 [docs/NOTES.md](docs/NOTES.md)에 있습니다.</sub>
