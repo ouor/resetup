@@ -1,0 +1,23 @@
+# 리셋업
+
+초기화한 안드로이드 기기를 원래 쓰던 상태로 되돌리는 앱. Shizuku를 통해 셸 명령으로 동작하며 구글 로그인이 필요 없다.
+
+## 초기화한 뒤
+1. 저장 폴더의 `2-shizuku.apk`, `1-resetup.apk`를 설치하고 Shizuku를 켠다.
+2. 리셋업에서 저장 폴더를 고르고, 저장된 상태를 열어 **복원**을 누른다.
+
+## 구조
+- `Shell.kt` Shizuku 연결, 명령 실행, 스트림 전송
+- `Engine.kt` 저장, 복원, 설치에 쓰는 명령 전부
+- `Snapshot.kt` 저장 형식(JSON), 옮길 설정 목록, 오류 문구
+- `Tree.kt` SAF 폴더 접근
+- `WirelessTile.kt` 무선 디버깅 타일
+- `State.kt`, `Ui.kt` 상태와 화면
+
+## 확인한 사실
+- Android 15에서 `settings put secure sysui_qs_tiles`는 시스템이 즉시 되돌린다. `cmd statusbar set-tiles`를 쓴다.
+- 타일이 너무 적으면(4개 거부, 6개 허용) `set-tiles`도 기본값으로 되돌아간다.
+- targetSdk 24 미만은 `--bypass-low-target-sdk-block`이 있어야 설치된다.
+
+## 빌드
+`./gradlew :app:assembleDebug :app:testDebugUnitTest`

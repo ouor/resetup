@@ -1,0 +1,10 @@
+.gradle/
+build/
+local.properties
+.avd/
+device-backup/
+probe/*.apk
+*.apk
+.kotlin/
+shizuku-apk/
+build.log

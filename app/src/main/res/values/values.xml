@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">리셋업</string>
+    <string name="tile_wireless">무선 디버깅</string>
+    <color name="ic_bg">#0B5C46</color>
+    <style name="Theme.Resetup" parent="android:Theme.Material.Light.NoActionBar" />
+</resources>
