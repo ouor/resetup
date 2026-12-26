@@ -5,13 +5,34 @@ import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Process
+import android.provider.Settings
+import android.provider.Telephony
+import android.telecom.TelecomManager
 import android.webkit.WebView
 import androidx.core.content.edit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class SystemApp(val pkg: String, val label: String, val icon: Drawable, val enabled: Boolean, val removable: Boolean)
+
+/**
+ * The apps now serving as home, phone, messages and browser. Uses public calls because
+ * `cmd role get-role-holders` only exists from Android 14. A role nobody was chosen for is left out.
+ */
+fun currentHandlers(context: Context): Map<String, String> {
+    fun default(intent: Intent) = context.packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName
+        ?.takeIf { it != "android" } // the chooser: nothing is set
+    return listOfNotNull(
+        default(HOME)?.let { "HOME" to it },
+        default(Intent(Intent.ACTION_VIEW, Uri.parse("http://example.com")).addCategory(Intent.CATEGORY_BROWSABLE))?.let { "BROWSER" to it },
+        context.getSystemService(TelecomManager::class.java)?.defaultDialerPackage?.let { "DIALER" to it },
+        Telephony.Sms.getDefaultSmsPackage(context)?.let { "SMS" to it },
+    ).toMap()
+}
+
+private val HOME = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
 
 /** Apps that came with the phone: some can be uninstalled, the rest can only be turned off. */
 class SystemApps(private val context: Context) {
@@ -71,9 +92,12 @@ class SystemApps(private val context: Context) {
         return if (absent > 0) "이 기기에 없거나 사용 중인 앱 ${absent}개 제외" else null
     }
 
-    private suspend fun inUse(): Set<String> = buildSet {
-        for (role in listOf("HOME", "DIALER", "SMS")) addAll(Shell.run("cmd role get-role-holders android.app.role.$role").text.split(Regex("[\\s;]+")))
-        add(Shell.run("settings get secure default_input_method").text.substringBefore('/'))
+    private fun inUse(): Set<String> = buildSet {
+        val current = currentHandlers(context) - "BROWSER"
+        addAll(current.values)
+        // Without a chosen home app any of them may be the only one that works.
+        if ("HOME" !in current) pm.queryIntentActivities(HOME, 0).mapTo(this) { it.activityInfo.packageName }
+        Settings.Secure.getString(context.contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)?.let { add(it.substringBefore('/')) }
         WebView.getCurrentWebViewPackage()?.let { add(it.packageName) }
         add(Shell.PACKAGE)
         add(context.packageName)

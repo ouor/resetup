@@ -5,12 +5,16 @@ import android.app.Application
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.core.content.edit
 import androidx.core.net.toUri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +22,10 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONException
 import java.io.File
 
 class App : Application() {
@@ -29,29 +36,66 @@ class App : Application() {
     }
 }
 
+/** A snapshot folder that could not be read. */
+class Broken(val name: String, val reason: String)
+
 class Saved(val dir: Uri, val snapshot: Snapshot, val files: Map<String, Doc>)
 
 enum class Status { Waiting, Running, Done, Failed }
 
-class Choice(var wallpaper: Boolean, var sounds: Boolean, var tiles: Boolean, var settings: Boolean, var defaults: Boolean, var disabled: Boolean, var removed: Boolean)
+class Choice(s: Snapshot, removable: Boolean) {
+    var wallpaper by mutableStateOf(s.wallpapers.isNotEmpty())
+    var sounds by mutableStateOf(s.sounds.isNotEmpty())
+    var tiles by mutableStateOf(s.tiles.isNotEmpty())
+    var settings by mutableStateOf(s.settings.isNotEmpty())
+    var defaults by mutableStateOf(true)
+    var disabled by mutableStateOf(s.disabled.isNotEmpty())
+    var removed by mutableStateOf(removable)
+    val any get() = wallpaper || sounds || tiles || settings || defaults || disabled || removed
+}
+
+enum class Preset(val label: String, val groups: Set<Group>) {
+    Minimum("기본", setOf(Group.Base)), Offline("+ 오프라인", setOf(Group.Base, Group.Offline)), Full("전체", Group.entries.toSet())
+}
 
 class Step(val label: String, val icon: Uri?, val drawable: android.graphics.drawable.Drawable? = null, val run: suspend () -> String?) {
     var status by mutableStateOf(Status.Waiting)
     var note by mutableStateOf<String?>(null)
 }
 
-class PickedApk(val files: List<File>, val pkg: String, val label: String, val version: String, val targetSdk: Int, val installed: String?, val icon: android.graphics.drawable.Drawable?,
+class PickedApk(val dir: File, val files: List<File>, val pkg: String, val label: String, val version: String, val targetSdk: Int, val installed: String?, val icon: android.graphics.drawable.Drawable?,
     val accessibility: List<String>, val listeners: List<String>, val battery: Boolean, val ops: List<String>,
 )
 
 sealed interface Screen {
     data object Home : Screen
-    class Detail(val saved: Saved) : Screen
+    /** Holds what the user picked, so turning the phone does not lose it. */
+    class Detail(val saved: Saved) : Screen {
+        private val apps = saved.snapshot.apps
+        val groups = mutableStateMapOf<String, Group>().apply { apps.forEach { put(it.pkg, it.group) } }
+        val checked = mutableStateMapOf<String, Boolean>()
+        // Two presets can pick the same apps, so remember which one was pressed.
+        var chosen by mutableStateOf(if (apps.any { it.group == Group.Base }) Preset.Minimum else Preset.Full); private set
+        /** Only what this phone still has; on another phone there may be nothing to remove. */
+        val unwanted = saved.snapshot.removed.filter(Store.engine.systemApps::isRemovable)
+        val choice = Choice(saved.snapshot, unwanted.isNotEmpty())
+
+        init { apply(chosen) }
+
+        fun apply(preset: Preset) {
+            chosen = preset
+            apps.forEach { checked[it.pkg] = groups[it.pkg] in preset.groups }
+        }
+
+        fun matches(preset: Preset) = apps.all { (checked[it.pkg] == true) == (groups[it.pkg] in preset.groups) }
+
+        fun saveGroups() { if (apps.any { groups[it.pkg] != it.group }) Store.setGroups(saved, groups.toMap()) }
+    }
     data object Progress : Screen
     data object SystemApps : Screen
 }
 
-/** App-wide state. Lives in the process, so rotation or leaving the screen does not interrupt a restore. */
+/** App-wide state. Lives in the process, which WorkService keeps alive during a save, restore or install. */
 object Store {
     private lateinit var app: Application
     lateinit var engine: Engine private set
@@ -61,21 +105,34 @@ object Store {
     var screen by mutableStateOf<Screen>(Screen.Home)
     var folder by mutableStateOf<Uri?>(null); private set
     var saves by mutableStateOf<List<Saved>?>(null); private set
+    var broken by mutableStateOf<List<Broken>>(emptyList()); private set
     var saving by mutableStateOf<Pair<Float, String>?>(null); private set
-    var apk by mutableStateOf<PickedApk?>(null)
+    var apk by mutableStateOf<PickedApk?>(null); private set
     var installing by mutableStateOf(false); private set
     var installResult by mutableStateOf<String?>(null)
     var error by mutableStateOf<String?>(null)
     val steps = mutableStateListOf<Step>()
     var running by mutableStateOf(false); private set
     private var job: Job? = null
+    private var loading: Job? = null
+    private val writing = Mutex()
+    /** A factory reset erases the phone's own storage, and the snapshots with it. */
+    val folderOnPhone get() = folder?.let { isPhoneStorage(it.authority.orEmpty(), runCatching { DocumentsContract.getTreeDocumentId(it) }.getOrDefault("")) } == true
 
     fun init(app: Application) {
         this.app = app
         engine = Engine(app)
         folder = prefs.getString("folder", null)?.toUri()
         reload()
-        scope.launch { Shell.state.collect { if (it == Shell.State.Ready) runCatching { engine.grantWirelessTile() } } }
+        scope.launch(Dispatchers.IO) { File(app.cacheDir, "apk").deleteRecursively() }
+        scope.launch {
+            Shell.state.collect {
+                if (it != Shell.State.Ready) return@collect
+                runCatching { engine.grantWirelessTile() }
+                if (!installing) runCatching { engine.restoreScan() }
+            }
+        }
+        scope.launch { snapshotFlow { running || saving != null || installing }.collect { WorkService.set(app, it) } }
     }
 
     fun chooseFolder(uri: Uri) {
@@ -88,18 +145,27 @@ object Store {
 
     fun reload() {
         val root = folder ?: return
-        scope.launch {
+        loading?.cancel()
+        loading = scope.launch {
+            val unreadable = ArrayList<Broken>()
             saves = try {
                 withContext(Dispatchers.IO) {
                     val tree = engine.tree
+                    fun text(doc: Doc) = tree.read(doc.uri).use { it.reader().readText() }
                     tree.list(tree.root(root)).filter { it.isDir }.mapNotNull { d ->
-                        runCatching {
+                        try {
                             val files = tree.list(d.uri).associateBy { it.name }
-                            files[INDEX]?.let { index -> Saved(d.uri, Snapshot.parse(tree.read(index.uri).use { it.reader().readText() }), files) }
-                        }.getOrNull()
+                            files[INDEX]?.let { index -> Saved(d.uri, Snapshot.parse(text(index)).withGroups(files[GROUPS]?.let { runCatching { text(it) }.getOrNull() }), files) }
+                        } catch (e: Exception) {
+                            unreadable += Broken(d.name, if (e is JSONException) "파일이 손상되었습니다" else e.userMessage())
+                            null
+                        }
                     }.sortedByDescending { it.snapshot.time }
-                }
+                }.also { broken = unreadable }
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
+                broken = emptyList()
                 error = "저장 폴더를 열 수 없습니다. SD카드나 USB가 연결되어 있는지 확인하세요"
                 emptyList()
             }
@@ -108,7 +174,7 @@ object Store {
 
     fun save() {
         val root = folder ?: return
-        if (saving != null) return
+        if (saving != null || running) return
         saving = 0f to ""
         job = scope.launch {
             try {
@@ -116,6 +182,7 @@ object Store {
                 engine.save(engine.tree.root(root), groups) { p, label -> scope.launch { if (saving != null) saving = p to label } }
                 reload()
             } catch (e: Exception) {
+                reload()
                 error = e.userMessage()
             } finally {
                 saving = null
@@ -125,17 +192,22 @@ object Store {
 
     fun delete(saved: Saved) {
         scope.launch {
-            if (!withContext(Dispatchers.IO) { engine.tree.delete(saved.dir) }) error = "삭제하지 못했습니다"
+            // Out of reach first, so it cannot be restored while its files disappear.
             screen = Screen.Home
+            saves = saves?.minus(saved)
+            loading?.cancel()
+            if (!withContext(Dispatchers.IO) { engine.tree.delete(saved.dir) }) error = "삭제하지 못했습니다"
             reload()
         }
     }
 
     fun setGroups(saved: Saved, groups: Map<String, Group>) {
         val changed = saved.snapshot.copy(apps = saved.snapshot.apps.map { it.copy(group = groups[it.pkg] ?: it.group) })
+        saves = saves?.map { if (it.dir == saved.dir) Saved(it.dir, changed, it.files) else it }
+        loading?.cancel() // it may still carry the old tags
         scope.launch {
             try {
-                withContext(Dispatchers.IO) { engine.write(saved.dir, changed) }
+                writing.withLock { withContext(Dispatchers.IO) { engine.saveGroups(saved.dir, groups) } }
                 reload()
             } catch (e: Exception) {
                 error = "묶음을 저장하지 못했습니다: ${e.userMessage()}"
@@ -195,22 +267,38 @@ object Store {
         }
     }
 
+    private var picking: Job? = null
+
     fun stop() { job?.cancel() }
 
     fun openApks(uris: List<Uri>) {
-        if (uris.isEmpty() || installing) return
-        scope.launch {
+        if (uris.isEmpty()) return
+        if (installing) { error = "지금 설치 중인 앱이 끝난 뒤 다시 여세요"; return }
+        closeApk()
+        picking = scope.launch {
+            // A folder of its own, so files on screen are never swapped for others.
+            val dir = File(app.cacheDir, "apk/${System.nanoTime()}")
             try {
-                apk = withContext(Dispatchers.IO) { copyAndRead(uris) }
+                val picked = withContext(Dispatchers.IO) { copyAndRead(uris, dir) }
                 installResult = null
+                apk = picked
             } catch (e: Exception) {
                 error = e.userMessage()
+            } finally {
+                if (apk?.dir != dir) dir.deleteRecursively()
             }
         }
     }
 
-    private fun copyAndRead(uris: List<Uri>): PickedApk {
-        val dir = File(app.cacheDir, "apk").apply { deleteRecursively(); mkdirs() }
+    fun closeApk() {
+        if (installing) return
+        picking?.cancel()
+        apk?.let { old -> scope.launch(Dispatchers.IO) { old.dir.deleteRecursively() } }
+        apk = null
+    }
+
+    private fun copyAndRead(uris: List<Uri>, dir: File): PickedApk {
+        dir.mkdirs()
         val files = uris.mapIndexed { i, uri -> File(dir, "$i.apk").also { f -> engine.tree.read(uri).use { input -> f.outputStream().use { input.copyTo(it) } } } }
         val pm = app.packageManager
         // Of a split set only the base APK can be read on its own.
@@ -219,7 +307,7 @@ object Store {
         val ai = info.applicationInfo!!
         fun services(permission: String) = info.services.orEmpty().filter { it.permission == permission }.map { "${info.packageName}/${it.name}" }
         return PickedApk(
-            files, info.packageName, ai.loadLabel(pm).toString(), info.versionName.orEmpty(), ai.targetSdkVersion,
+            dir, files, info.packageName, ai.loadLabel(pm).toString(), info.versionName.orEmpty(), ai.targetSdkVersion,
             runCatching { pm.getPackageInfo(info.packageName, 0).versionName.orEmpty() }.getOrNull(), runCatching { ai.loadIcon(pm) }.getOrNull(),
             services(Manifest.permission.BIND_ACCESSIBILITY_SERVICE), services(Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE),
             Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in info.requestedPermissions.orEmpty(),
@@ -247,6 +335,7 @@ object Store {
             } finally {
                 installing = false
             }
+            if (engine.scanStillOff) error = "Play 프로텍트 검사를 아직 다시 켜지 못했습니다. Shizuku에 연결되면 자동으로 켭니다"
         }
     }
 

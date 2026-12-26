@@ -6,14 +6,44 @@ import org.junit.Test
 class SnapshotTest {
     @Test fun roundTrip() {
         val app = AppEntry("a.b", "앱 \"이름\"", 5_000_000_000, "1.0", 22, listOf(ApkFile("a.b__0.apk", 9)), listOf("p"), listOf("PROJECT_MEDIA"), listOf("a.b/.A"), emptyList(), true, Group.Offline)
-        val s = Snapshot("LG V50", "15", 1, listOf(app), listOf("internet", "custom(a.b/.T)"), mapOf("night" to "yes"), mapOf("SMS" to "a.b"), listOf("k/.I"), "k/.I", listOf("wallpaper-home"), listOf(Sound("ringtone", "Orion", "Orion.ogg"), Sound("alarm", "", "")), listOf("com.x"))
-        assertEquals(s.toJson(), Snapshot.parse(s.toJson()).toJson())
-        assertEquals(Group.Offline, Snapshot.parse(s.toJson()).apps.single().group)
+        val s = Snapshot("LG V50", "15", 1, listOf(app), listOf("internet", "custom(a.b/.T)"), mapOf("night" to "yes"), mapOf("SMS" to "a.b"), listOf("k/.I"), "k/.I", listOf("wallpaper-home"), listOf(Sound("ringtone", "Orion", "Orion.ogg"), Sound("alarm", "", "")), listOf("com.x"), listOf("com.y"), listOf("배경화면"))
+        assertEquals(s, Snapshot.parse(s.toJson()))
     }
 
     @Test fun readsOlderSaves() {
         val old = """{"format":1,"device":"d","android":"15","time":1,"apps":[]}"""
         assertTrue(Snapshot.parse(old).run { sounds.isEmpty() && disabled.isEmpty() })
+    }
+
+    @Test fun groupsFile() {
+        val s = Snapshot.parse("""{"format":1,"device":"d","android":"15","time":1,"apps":[{"pkg":"a","label":"A","versionCode":1,"targetSdk":30,"files":[],"group":"Base","accessibility":["a/.S","evil/.S"]}]}""")
+        assertEquals(listOf("a/.S"), s.apps.single().accessibility)
+        assertEquals(Group.Offline, s.withGroups(groupsJson(mapOf("a" to Group.Offline))).apps.single().group)
+        for (bad in listOf(null, "", "{\"a\":", "{\"a\":\"?\"}")) assertEquals(Group.Base, s.withGroups(bad).apps.single().group)
+    }
+
+    @Test fun unfinishedSaves() {
+        assertTrue(isUnfinishedSave(listOf(UNFINISHED, "a__0.apk")))
+        assertFalse(isUnfinishedSave(listOf(UNFINISHED, INDEX)))
+        assertFalse(isUnfinishedSave(emptyList())) // may be a read error
+        assertFalse(isUnfinishedSave(listOf("someone-elses.zip")))
+    }
+
+    @Test fun settingsOutput() {
+        val text = SETTINGS.joinToString("\n") { "=$it\n" + when (it) { "system/font_scale" -> "1.1"; "system/show_touches" -> "java.lang.SecurityException: no\n at x"; else -> "null" } }
+        assertEquals(mapOf("system/font_scale" to "1.1") to listOf("system/show_touches"), parseSettings(text))
+        assertEquals(SETTINGS, parseSettings("").second)
+    }
+
+    @Test fun grants() {
+        assertEquals(2, refusedGrants(Output(0, "FAILED\nFAILED")))
+        assertThrows(Failure::class.java) { refusedGrants(Output(ShellService.TIMEOUT, "")) }
+    }
+
+    @Test fun phoneStorage() {
+        val external = "com.android.externalstorage.documents"
+        assertTrue(isPhoneStorage(external, "primary:Backup"))
+        assertFalse(isPhoneStorage(external, "1A2B-3C4D:Backup"))
     }
 
     @Test fun ops() = assertEquals(

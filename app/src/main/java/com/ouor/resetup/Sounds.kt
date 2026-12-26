@@ -31,7 +31,7 @@ data class Sound(val type: String, val title: String, val name: String)
 class Sounds(private val context: Context, private val tree: Tree) {
     private val resolver = context.contentResolver
 
-    suspend fun save(dir: Uri): List<Sound> = withContext(Dispatchers.IO) {
+    suspend fun save(dir: Uri, missing: MutableList<String>): List<Sound> = withContext(Dispatchers.IO) {
         val permission = if (Build.VERSION.SDK_INT >= 33) "READ_MEDIA_AUDIO" else "READ_EXTERNAL_STORAGE"
         Shell.run("pm grant ${context.packageName} android.permission.$permission") // for sounds the user added
         SoundType.entries.mapNotNull { type ->
@@ -44,7 +44,7 @@ class Sounds(private val context: Context, private val tree: Tree) {
                 }
                 tree.read(media).use { input -> tree.write(tree.create(dir, type.file)).use { input.copyTo(it) } }
                 sound
-            }.getOrNull() // the chosen file was deleted; there is nothing to carry over
+            }.onFailure { missing += type.label }.getOrNull()
         }
     }
 

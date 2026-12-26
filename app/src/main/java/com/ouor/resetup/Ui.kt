@@ -90,7 +90,7 @@ fun Root() {
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
         when (val screen = Store.screen) {
             Screen.Home -> Home(shell)
-            is Screen.Detail -> key(screen.saved.dir) { Detail(screen.saved, shell) }
+            is Screen.Detail -> key(screen.saved.dir) { Detail(screen, shell) }
             Screen.Progress -> Progress()
             Screen.SystemApps -> SystemAppsScreen(shell)
         }
@@ -143,6 +143,7 @@ private fun Home(shell: Shell.State) {
         },
     ) {
         if (shell != Shell.State.Ready) ShellCard(shell)
+        if (Store.folderOnPhone) NoticeCard("저장 폴더가 폰 안에 있어 초기화하면 함께 지워집니다", null) {}
         if (saving != null) SavingCard(saving)
         val saves = Store.saves
         when {
@@ -151,9 +152,15 @@ private fun Home(shell: Shell.State) {
                 Text("SD카드나 USB 메모리", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             saves == null -> Center { CircularProgressIndicator() }
-            saves.isEmpty() && saving == null -> Center { Text("저장된 상태 없음", color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            saves.isEmpty() && Store.broken.isEmpty() && saving == null -> Center { Text("저장된 상태 없음", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             else -> LazyColumn(contentPadding = PaddingValues(Edge, 8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 items(saves, { it.dir.toString() }) { SaveCard(it, saving == null) }
+                items(Store.broken, { "broken/${it.name}" }) {
+                    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(MaterialTheme.colorScheme.errorContainer).padding(18.dp), Arrangement.spacedBy(4.dp)) {
+                        Text(it.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+                        Text("읽을 수 없음: ${it.reason}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onErrorContainer)
+                    }
+                }
             }
         }
     }
@@ -174,6 +181,11 @@ private fun ShellCard(state: Shell.State) {
         Shell.State.NoPermission -> Triple("Shizuku 사용 권한이 필요합니다", "허용") { if (!Shell.requestPermission()) openShizuku() }
         else -> Triple("Shizuku에 연결하는 중", null) {}
     }
+    NoticeCard(text, action, onClick)
+}
+
+@Composable
+private fun NoticeCard(text: String, action: String?, onClick: () -> Unit) {
     Row(
         Modifier.padding(Edge, 4.dp).fillMaxWidth().clip(MaterialTheme.shapes.medium).background(MaterialTheme.colorScheme.secondaryContainer).padding(start = 16.dp, end = 8.dp).heightIn(min = 60.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -210,56 +222,43 @@ private fun SaveCard(saved: Saved, enabled: Boolean) {
             Spacer(Modifier.weight(1f))
             Text("앱 ${s.apps.size}개 · ${Formatter.formatShortFileSize(context, s.apps.sumOf { it.size })}", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (s.missing.isNotEmpty()) MissingText(s, Modifier.padding(top = 6.dp))
     }
-}
-
-// ---- Snapshot ----
-
-private enum class Preset(val label: String, val groups: Set<Group>) {
-    Minimum("기본", setOf(Group.Base)), Offline("+ 오프라인", setOf(Group.Base, Group.Offline)), Full("전체", Group.entries.toSet())
 }
 
 @Composable
-private fun Detail(saved: Saved, shell: Shell.State) {
+private fun MissingText(s: Snapshot, modifier: Modifier) =
+    Text("저장하지 못한 항목: ${s.missing.joinToString()}", modifier, MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+
+// ---- Snapshot ----
+
+@Composable
+private fun Detail(screen: Screen.Detail, shell: Shell.State) {
+    val saved = screen.saved
     val s = saved.snapshot
-    val groups = remember { mutableStateMapOf<String, Group>().apply { s.apps.forEach { put(it.pkg, it.group) } } }
-    val checked = remember { mutableStateMapOf<String, Boolean>() }
-    // Two presets can pick the same apps, so remember which one was pressed.
-    var chosen by remember { mutableStateOf(if (s.apps.any { it.group == Group.Base }) Preset.Minimum else Preset.Full) }
-    fun apply(preset: Preset) {
-        chosen = preset
-        s.apps.forEach { checked[it.pkg] = groups[it.pkg] in preset.groups }
-    }
+    val groups = screen.groups
+    val checked = screen.checked
+    val choice = screen.choice
+    val unwanted = screen.unwanted
     val ordered = remember { s.apps.sortedBy { it.group } }
-    fun matches(preset: Preset) = s.apps.all { (checked[it.pkg] == true) == (groups[it.pkg] in preset.groups) }
-    remember { apply(chosen) }
-    var wallpaper by remember { mutableStateOf(s.wallpapers.isNotEmpty()) }
-    var tiles by remember { mutableStateOf(s.tiles.isNotEmpty()) }
-    var settings by remember { mutableStateOf(s.settings.isNotEmpty()) }
-    var defaults by remember { mutableStateOf(true) }
-    var sounds by remember { mutableStateOf(s.sounds.isNotEmpty()) }
-    var disabled by remember { mutableStateOf(s.disabled.isNotEmpty()) }
-    // Only what this phone still has; on another phone there may be nothing to remove.
-    val unwanted = remember { s.removed.filter(Store.engine.systemApps::isRemovable) }
-    var removed by remember { mutableStateOf(unwanted.isNotEmpty()) }
     var confirming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
     val leave = {
-        if (s.apps.any { groups[it.pkg] != it.group }) Store.setGroups(saved, groups.toMap())
+        screen.saveGroups()
         Store.screen = Screen.Home
     }
     val selected = s.apps.filter { checked[it.pkg] == true }
     fun start() {
-        if (s.apps.any { groups[it.pkg] != it.group }) Store.setGroups(saved, groups.toMap())
-        Store.restore(saved, selected, Choice(wallpaper, sounds, tiles, settings, defaults, disabled, removed))
+        screen.saveGroups()
+        Store.restore(saved, selected, choice)
     }
     val context = LocalContext.current
     Page(
         s.device, leave,
         actions = { IconButton({ deleting = true }) { Icon(Icons.Default.Delete, "삭제") } },
         bottom = {
-            BigButton("복원", shell == Shell.State.Ready && (selected.isNotEmpty() || wallpaper || sounds || tiles || settings || defaults || disabled || removed)) {
-                if (removed) confirming = true else start()
+            BigButton("복원", shell == Shell.State.Ready && (selected.isNotEmpty() || choice.any)) {
+                if (choice.removed) confirming = true else start()
             }
         },
     ) {
@@ -267,19 +266,20 @@ private fun Detail(saved: Saved, shell: Shell.State) {
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(Edge, 4.dp)) {
             Preset.entries.forEachIndexed { i, p ->
                 SegmentedButton(
-                    p == chosen && matches(p), { apply(p) }, SegmentedButtonDefaults.itemShape(i, Preset.entries.size, MaterialTheme.shapes.medium), icon = {},
+                    p == screen.chosen && screen.matches(p), { screen.apply(p) }, SegmentedButtonDefaults.itemShape(i, Preset.entries.size, MaterialTheme.shapes.medium), icon = {},
                     colors = SegmentedButtonDefaults.colors(MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer),
                 ) { Text(p.label) }
             }
         }
         LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
-            if (s.wallpapers.isNotEmpty()) item { ToggleRow("배경화면", null, wallpaper) { wallpaper = it } }
-            if (s.sounds.isNotEmpty()) item { ToggleRow("벨소리·알림음·알람음", null, sounds) { sounds = it } }
-            if (s.tiles.isNotEmpty()) item { ToggleRow("상태 표시줄 타일", "${s.tiles.size}개", tiles) { tiles = it } }
-            if (s.settings.isNotEmpty()) item { ToggleRow("설정", "${s.settings.size}개", settings) { settings = it } }
-            item { ToggleRow("기본 실행 앱과 키보드", null, defaults) { defaults = it } }
-            if (s.disabled.isNotEmpty()) item { ToggleRow("기본 앱 끄기", "${s.disabled.size}개", disabled) { disabled = it } }
-            if (unwanted.isNotEmpty()) item { ToggleRow("선탑재 앱 제거", "${unwanted.size}개", removed) { removed = it } }
+            if (s.missing.isNotEmpty()) item { MissingText(s, Modifier.padding(Edge, 8.dp)) }
+            if (s.wallpapers.isNotEmpty()) item { ToggleRow("배경화면", null, choice.wallpaper) { choice.wallpaper = it } }
+            if (s.sounds.isNotEmpty()) item { ToggleRow("벨소리·알림음·알람음", null, choice.sounds) { choice.sounds = it } }
+            if (s.tiles.isNotEmpty()) item { ToggleRow("상태 표시줄 타일", "${s.tiles.size}개", choice.tiles) { choice.tiles = it } }
+            if (s.settings.isNotEmpty()) item { ToggleRow("설정", "${s.settings.size}개", choice.settings) { choice.settings = it } }
+            item { ToggleRow("기본 실행 앱과 키보드", null, choice.defaults) { choice.defaults = it } }
+            if (s.disabled.isNotEmpty()) item { ToggleRow("기본 앱 끄기", "${s.disabled.size}개", choice.disabled) { choice.disabled = it } }
+            if (unwanted.isNotEmpty()) item { ToggleRow("선탑재 앱 제거", "${unwanted.size}개", choice.removed) { choice.removed = it } }
             item {
                 Row(Modifier.fillMaxWidth().padding(Edge, 20.dp, Edge, 6.dp)) {
                     Text("앱 ${selected.size} / ${s.apps.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -294,12 +294,13 @@ private fun Detail(saved: Saved, shell: Shell.State) {
                     AppIcon(saved.files["${app.pkg}.png"]?.uri, 40.dp)
                     Column(Modifier.weight(1f)) {
                         Text(app.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(Formatter.formatShortFileSize(context, app.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        val access = listOfNotNull("접근성".takeIf { app.accessibility.isNotEmpty() }, "알림 접근".takeIf { app.listeners.isNotEmpty() })
+                        Text((listOf(Formatter.formatShortFileSize(context, app.size)) + access).joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     GroupTag(groups.getValue(app.pkg)) { g ->
-                        val was = chosen.takeIf(::matches)
+                        val was = screen.chosen.takeIf(screen::matches)
                         groups[app.pkg] = g
-                        was?.let(::apply) // keep the chosen preset meaning what it says
+                        was?.let(screen::apply) // keep the chosen preset meaning what it says
                     }
                     Checkbox(checked[app.pkg] == true, null)
                 }
@@ -465,11 +466,6 @@ private fun Progress() {
 
 // ---- Single APK ----
 
-private val OP_LABELS = mapOf(
-    "MANAGE_EXTERNAL_STORAGE" to "모든 파일", "SYSTEM_ALERT_WINDOW" to "다른 앱 위에 표시", "WRITE_SETTINGS" to "시스템 설정 변경",
-    "GET_USAGE_STATS" to "사용 기록", "SCHEDULE_EXACT_ALARM" to "정확한 알람", "REQUEST_INSTALL_PACKAGES" to "앱 설치",
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
@@ -483,7 +479,7 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
     val activity = LocalActivity.current
     val busy by rememberUpdatedState(installing)
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true, confirmValueChange = { !busy || it != SheetValue.Hidden })
-    ModalBottomSheet({ if (!installing) Store.apk = null }, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+    ModalBottomSheet({ Store.closeApk() }, sheetState = sheet, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         Row(Modifier.padding(horizontal = Edge), Arrangement.spacedBy(16.dp), Alignment.CenterVertically) {
             DrawableIcon(apk.icon, 56.dp)
             Column {
@@ -510,7 +506,7 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
                 val launch = remember(result) { Store.launchIntent(apk.pkg) }
                 BigButton(if (launch != null) "열기" else "닫기") {
                     launch?.let { runCatching { activity?.startActivity(it) } }
-                    Store.apk = null
+                    Store.closeApk()
                 }
             } else BigButton("설치", !installing && shell == Shell.State.Ready) { Store.installApk(grant, special, access, battery, skipScan) }
         }

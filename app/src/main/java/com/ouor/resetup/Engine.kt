@@ -9,6 +9,7 @@ import android.content.pm.PermissionInfo
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import androidx.core.content.edit
 import androidx.core.graphics.drawable.toBitmap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,11 +28,10 @@ class ApkSource(val name: String, val size: Long, val open: () -> InputStream)
 
 class InstallOptions(val targetSdk: Int, val grantAll: Boolean = false)
 
-const val INDEX = "snapshot.json"
-
 class Engine(private val context: Context) {
     private val pm: PackageManager = context.packageManager
     val tree = Tree(context.contentResolver)
+    private val prefs = context.getSharedPreferences("app", 0)
     val sounds = Sounds(context, tree)
     val systemApps = SystemApps(context)
 
@@ -99,15 +99,26 @@ class Engine(private val context: Context) {
     suspend fun <T> withoutScan(skip: Boolean, block: suspend () -> T): T {
         if (!skip) return block()
         val key = "verifier_verify_adb_installs"
-        val before = Shell.run("settings get global $key").text
-        check(Shell.run("settings put global $key 0"))
+        restoreScan() // a value left over from an interrupted install would otherwise be taken for the original
+        val before = Shell.run("settings get global $key").also(::check).text
+        prefs.edit(commit = true) { putString(SCAN, before) }
         try {
+            check(Shell.run("settings put global $key 0"))
             return block()
         } finally {
-            withContext(NonCancellable) {
-                Shell.run(if (before == "null" || before.isEmpty()) "settings delete global $key" else "settings put global $key ${q(before)}")
-            }
+            // On failure the value stays stored, and the next connection puts it back.
+            withContext(NonCancellable) { runCatching { restoreScan() } }
         }
+    }
+
+    val scanStillOff get() = prefs.contains(SCAN)
+
+    /** Puts the scan setting back if an install that skipped it could not. */
+    suspend fun restoreScan() {
+        val before = prefs.getString(SCAN, null) ?: return
+        val key = "verifier_verify_adb_installs"
+        check(Shell.run(if (before == "null" || before.isEmpty()) "settings delete global $key" else "settings put global $key ${q(before)}"))
+        prefs.edit { remove(SCAN) }
     }
 
     fun installedVersion(pkg: String): Long? = runCatching { pm.getPackageInfo(pkg, 0).code }.getOrNull()
@@ -120,33 +131,41 @@ class Engine(private val context: Context) {
 
     // ---- Saving ----
 
-    suspend fun save(root: Uri, groups: Map<String, Group>, progress: (Float, String) -> Unit): Uri = withContext(Dispatchers.IO) {
+    suspend fun save(root: Uri, groups: Map<String, Group>, progress: (Float, String) -> Unit) = withContext(Dispatchers.IO) {
         progress(0f, "기기 정보")
         val packages = pm.getInstalledPackages(PackageManager.GET_PERMISSIONS)
             .filter { it.applicationInfo!!.flags and ApplicationInfo.FLAG_SYSTEM == 0 && it.packageName != context.packageName && it.packageName != Shell.PACKAGE }
             .sortedBy { it.applicationInfo!!.loadLabel(pm).toString().lowercase() }
 
-        val settings = LinkedHashMap<String, String>()
-        val values = Shell.run(SETTINGS.joinToString("; ") { "settings get ${it.replace('/', ' ')}" }).text.lines()
-        if (values.size == SETTINGS.size) SETTINGS.zip(values).filterTo(ArrayList()) { it.second != "null" }.toMap(settings)
-        Shell.run("cmd uimode night").text.substringAfter("Night mode: ", "").takeIf { it in setOf("yes", "no", "auto") }?.let { settings[NIGHT] = it }
+        val missing = ArrayList<String>()
+        suspend fun read(what: String, command: String): String {
+            val r = Shell.run(command)
+            if (r.ok && "Exception" !in r.text) return r.text
+            missing += what
+            return ""
+        }
+        val (values, unread) = parseSettings(Shell.run(READ_SETTINGS).text)
+        val settings = LinkedHashMap(values)
+        if (unread.isNotEmpty()) missing += "설정 ${unread.size}개"
+        read("어두운 테마", "cmd uimode night").substringAfter("Night mode: ", "").takeIf { it in setOf("yes", "no", "auto") }?.let { settings[NIGHT] = it }
 
-        val tiles = Shell.run("settings get secure sysui_qs_tiles").text.split(',').filter { it.isNotBlank() && it != "null" }
-        val roles = ROLES.associateWith { Shell.run("cmd role get-role-holders android.app.role.$it").text.lines().first().trim() }
-            .filterValues { Regex("""[\w.]+""").matches(it) && "." in it }
-        val keyboards = Shell.run("ime list -s").text.lines().filter { "/" in it }
-        val keyboard = Shell.run("settings get secure default_input_method").text.takeIf { "/" in it }.orEmpty()
-        val accessibility = components("enabled_accessibility_services")
-        val listeners = components("enabled_notification_listeners")
-        val exempt = Shell.run("cmd deviceidle whitelist").text.lines().filter { it.startsWith("user,") }.map { it.split(',')[1] }.toSet()
+        val tiles = read("상태 표시줄 타일", "settings get secure sysui_qs_tiles").split(',').filter { it.isNotBlank() && it != "null" }
+        val assistant = read("기본 도우미 앱", "settings get secure assistant").substringBefore('/', "")
+        val roles = currentHandlers(context) + listOfNotNull(("ASSISTANT" to assistant).takeIf { assistant.isNotEmpty() })
+        val keyboards = read("키보드 목록", "ime list -s").lines().filter { "/" in it }
+        val keyboard = read("기본 키보드", "settings get secure default_input_method").takeIf { "/" in it }.orEmpty()
+        val accessibility = read("접근성", "settings get secure enabled_accessibility_services").split(':').filter { "/" in it }
+        val listeners = read("알림 접근", "settings get secure enabled_notification_listeners").split(':').filter { "/" in it }
+        val exempt = read("배터리 최적화 제외", "cmd deviceidle whitelist").lines().filter { it.startsWith("user,") }.map { it.split(',')[1] }.toSet()
 
         // Left behind if the app was killed in the middle of an earlier save.
-        tree.list(root).filter { it.isDir && UNFINISHED.containsMatchIn(it.name) && tree.list(it.uri).none { f -> f.name == INDEX } }.forEach { tree.delete(it.uri) }
+        tree.list(root).filter { it.isDir && isUnfinishedSave(tree.list(it.uri).map(Doc::name)) }.forEach { tree.delete(it.uri) }
         val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
         val dir = tree.mkdir(root, "${Build.MODEL.replace(Regex("[^A-Za-z0-9_-]"), "_")}-$stamp")
         try {
-            val wallpapers = saveWallpapers(dir)
-            val savedSounds = sounds.save(dir)
+            val mark = tree.create(dir, UNFINISHED)
+            val wallpapers = saveWallpapers(dir, missing)
+            val savedSounds = sounds.save(dir, missing)
             val disabled = systemApps.disabled()
             val total = packages.sumOf { p -> p.apks().sumOf { it.length() } }.coerceAtLeast(1)
             var copied = 0L
@@ -175,18 +194,20 @@ class Engine(private val context: Context) {
                 }
                 AppEntry(
                     p.packageName, label, p.code, p.versionName.orEmpty(), info.targetSdkVersion, files, p.grantedPermissions(),
-                    parseOps(Shell.run("cmd appops get ${q(p.packageName)}").text),
+                    parseOps(read("$label 특별 권한", "cmd appops get ${q(p.packageName)}")),
                     accessibility.filter { it.startsWith(p.packageName + "/") }, listeners.filter { it.startsWith(p.packageName + "/") },
                     p.packageName in exempt, groups[p.packageName] ?: Group.Rest,
                 )
             }
-            write(dir, Snapshot("${Build.MANUFACTURER} ${Build.MODEL}", Build.VERSION.RELEASE, System.currentTimeMillis(), apps, tiles, settings, roles, keyboards, keyboard, wallpapers, savedSounds, disabled, systemApps.removed()))
-            saveStarters(root)
-            dir
+            val snapshot = Snapshot("${Build.MANUFACTURER} ${Build.MODEL}", Build.VERSION.RELEASE, System.currentTimeMillis(), apps, tiles, settings, roles, keyboards, keyboard, wallpapers, savedSounds, disabled, systemApps.removed(), missing)
+            tree.write(tree.create(dir, INDEX)).use { it.write(snapshot.toJson().toByteArray()) }
+            tree.delete(mark)
         } catch (e: Throwable) {
             tree.delete(dir) // half a snapshot is worse than none
             throw e
         }
+        // The snapshot is complete by now, so a failure here must not take it away.
+        try { saveStarters(root) } catch (e: IOException) { throw Failure("상태는 저장했지만 1-resetup.apk와 2-shizuku.apk를 넣지 못했습니다: ${e.message}") }
     }
 
     /** This app and Shizuku next to the snapshots, so a wiped phone can start from the same USB stick. */
@@ -201,14 +222,14 @@ class Engine(private val context: Context) {
 
     private suspend fun components(key: String) = Shell.run("settings get secure $key").text.split(':').filter { "/" in it }
 
-    private suspend fun saveWallpapers(dir: Uri): List<String> = WALLPAPERS.filter { (name, which) ->
-        val image = try { Shell.wallpaper(which) } catch (e: ShellLost) { throw e } catch (_: Exception) { null }
+    private suspend fun saveWallpapers(dir: Uri, missing: MutableList<String>): List<String> = WALLPAPERS.filter { (name, which) ->
+        val image = try { Shell.wallpaper(which) } catch (e: ShellLost) { throw e } catch (_: Exception) { missing += if (which == WallpaperManager.FLAG_LOCK) "잠금 화면 배경" else "배경화면"; null }
         image?.use { input -> tree.write(tree.create(dir, name)).use { input.copyTo(it) } } != null
     }.keys.toList()
 
-    fun write(dir: Uri, snapshot: Snapshot) {
-        val file = tree.list(dir).find { it.name == INDEX }?.uri ?: tree.create(dir, INDEX)
-        tree.write(file).use { it.write(snapshot.toJson().toByteArray()) }
+    fun saveGroups(dir: Uri, groups: Map<String, Group>) {
+        val file = tree.list(dir).find { it.name == GROUPS }?.uri ?: tree.create(dir, GROUPS)
+        tree.write(file).use { it.write(groupsJson(groups).toByteArray()) }
     }
 
     // ---- Restoring. Each returns a note for the user, or null when there is nothing to add. ----
@@ -225,6 +246,7 @@ class Engine(private val context: Context) {
                 ApkSource(f.name, f.size) { tree.read(doc.uri) }
             }
             install(apks, InstallOptions(app.targetSdk))
+            if (installedVersion(app.pkg) == null) throw Failure("저장된 정보와 다른 앱이 설치되었습니다")
         }
         if (app.targetSdk < 23) skipReview(app.pkg)
         val pkg = q(app.pkg)
@@ -232,8 +254,8 @@ class Engine(private val context: Context) {
             app.ops.filter { it in OPS }.map { "cmd appops set $pkg $it allow" } +
             listOfNotNull("cmd deviceidle whitelist ${q("+" + app.pkg)}".takeIf { app.batteryExempt })
         if (commands.isNotEmpty()) {
-            val r = Shell.run(commands.joinToString("; ") { "$it >/dev/null 2>&1 || echo FAILED" }, 60)
-            val failed = r.text.lines().count { it == "FAILED" }
+            val r = Shell.run(commands.joinToString("; ") { "$it >/dev/null 2>&1 || echo FAILED" }, 30 + commands.size * 3)
+            val failed = refusedGrants(r)
             if (failed > 0) notes += "권한 ${failed}개는 허용되지 않음"
         }
         enableAccess(app.pkg, app.accessibility, app.listeners)
@@ -317,7 +339,7 @@ class Engine(private val context: Context) {
     }
 
     companion object {
-        private val UNFINISHED = Regex("""-\d{8}-\d{6}$""")
+        private const val SCAN = "scan_before"
         val WALLPAPERS = linkedMapOf("wallpaper-home" to WallpaperManager.FLAG_SYSTEM, "wallpaper-lock" to WallpaperManager.FLAG_LOCK)
     }
 }

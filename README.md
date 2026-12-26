@@ -14,6 +14,7 @@
 - `SystemApps.kt` 선탑재 앱 제거와 끄기
 - `Tree.kt` SAF 폴더 접근
 - `WirelessTile.kt` 무선 디버깅 타일
+- `WorkService.kt` 저장, 복원, 설치하는 동안 앱이 멈추지 않게 하는 서비스
 - `State.kt`, `Ui.kt` 상태와 화면
 
 ## 확인한 사실
@@ -25,6 +26,11 @@
 - 셸로 설치해도 `verifier_verify_adb_installs`가 1이면 Play 프로텍트와 개발자 인증 검사가 실행된다. 설치자가 `com.android.shell`로 기록되며 DroidPod v0.14.0과 PlainApp v4.0.17은 통과했다(2026-12-26, Android 15).
 - `uiautomator`는 실행되는 동안 다른 접근성 서비스를 끊는다. 접근성 상태는 `dumpsys accessibility`로 확인한다.
 - 벨소리는 미디어 DB 번호로 저장되어 초기화하면 바뀐다. 음원 파일을 저장해 두고 이름과 크기로 찾거나 새로 등록한다.
+- `cmd role get-role-holders`는 Android 14부터 있다. 지금 쓰는 홈, 전화, 문자 앱은 공개 API로 확인한다.
+
+## 저장 폴더
+- `snapshot.json`은 한 번 쓰면 고치지 않는다. 묶음은 `groups.json`에 따로 둔다.
+- 저장하는 동안에만 `resetup-unfinished`가 있다. 이 표시가 있고 `snapshot.json`이 없는 폴더만 다음 저장 때 지운다.
 
 ## 빌드
 `./gradlew :app:assembleDebug :app:testDebugUnitTest`
