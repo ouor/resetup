@@ -1,0 +1,1 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.ouor.probe.oldtarget" android:versionCode="1" split="config.extra"><application android:hasCode="false"/></manifest>
