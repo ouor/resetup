@@ -94,6 +94,10 @@ val OPS = setOf(
     "SCHEDULE_EXACT_ALARM", "PROJECT_MEDIA",
 )
 
+/** The special access an app asks for in its manifest, as app op names. */
+fun requestedOps(permissions: List<String>): List<String> = permissions.map { it.removePrefix("android.permission.") }
+    .map { if (it == "PACKAGE_USAGE_STATS") "GET_USAGE_STATS" else it }.filter { it in OPS }.distinct()
+
 /** Reads `cmd appops get` output: "Uid mode: COARSE_LOCATION: ignore" or "CAMERA: allow; time=+1h". */
 fun parseOps(text: String): List<String> =
     Regex("""(?m)^\s*(?:Uid mode: )?([A-Z_]+): allow""").findAll(text).map { it.groupValues[1] }.filter { it in OPS }.distinct().toList()

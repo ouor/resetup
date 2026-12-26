@@ -316,7 +316,7 @@ private fun GroupTag(group: Group, onPick: (Group) -> Unit) {
 private fun ToggleRow(label: String, detail: String?, value: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) = Row(
     Modifier.fillMaxWidth().toggleable(value, enabled, Role.Switch, onValueChange = onChange).padding(horizontal = Edge).height(56.dp), Arrangement.spacedBy(12.dp), Alignment.CenterVertically,
 ) {
-    Text(label, Modifier.weight(1f))
+    Text(label, Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
     if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
     Switch(value, null, enabled = enabled)
 }
@@ -369,12 +369,18 @@ private fun Progress() {
 
 // ---- Single APK ----
 
+private val OP_LABELS = mapOf(
+    "MANAGE_EXTERNAL_STORAGE" to "모든 파일", "SYSTEM_ALERT_WINDOW" to "다른 앱 위에 표시", "WRITE_SETTINGS" to "시스템 설정 변경",
+    "GET_USAGE_STATS" to "사용 기록", "SCHEDULE_EXACT_ALARM" to "정확한 알람", "REQUEST_INSTALL_PACKAGES" to "앱 설치",
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
     val installing = Store.installing
     val result = Store.installResult
     var grant by remember(apk) { mutableStateOf(true) }
+    var special by remember(apk) { mutableStateOf(false) }
     var access by remember(apk) { mutableStateOf(false) }
     var battery by remember(apk) { mutableStateOf(false) }
     var skipScan by remember(apk) { mutableStateOf(false) }
@@ -394,6 +400,7 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
         Spacer(Modifier.height(12.dp))
         if (shell != Shell.State.Ready) ShellCard(shell)
         ToggleRow("모든 권한 허용", null, grant, !installing) { grant = it }
+        if (apk.ops.isNotEmpty()) ToggleRow(apk.ops.mapNotNull(OP_LABELS::get).joinToString(", "), null, special, !installing) { special = it }
         val accessLabel = listOfNotNull("접근성".takeIf { apk.accessibility.isNotEmpty() }, "알림 접근".takeIf { apk.listeners.isNotEmpty() }).joinToString("·")
         if (accessLabel.isNotEmpty()) ToggleRow("$accessLabel 켜기", null, access, !installing) { access = it }
         if (apk.battery) ToggleRow("배터리 최적화 제외", null, battery, !installing) { battery = it }
@@ -410,7 +417,7 @@ private fun ApkSheet(apk: PickedApk, shell: Shell.State) {
                     launch?.let { runCatching { activity?.startActivity(it) } }
                     Store.apk = null
                 }
-            } else BigButton("설치", !installing && shell == Shell.State.Ready) { Store.installApk(grant, access, battery, skipScan) }
+            } else BigButton("설치", !installing && shell == Shell.State.Ready) { Store.installApk(grant, special, access, battery, skipScan) }
         }
     }
 }

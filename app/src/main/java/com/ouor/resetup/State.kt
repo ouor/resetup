@@ -39,7 +39,7 @@ class Step(val label: String, val icon: Uri?, val run: suspend () -> String?) {
 }
 
 class PickedApk(val files: List<File>, val pkg: String, val label: String, val version: String, val targetSdk: Int, val installed: String?, val icon: android.graphics.drawable.Drawable?,
-    val accessibility: List<String>, val listeners: List<String>, val battery: Boolean,
+    val accessibility: List<String>, val listeners: List<String>, val battery: Boolean, val ops: List<String>,
 )
 
 sealed interface Screen {
@@ -206,10 +206,11 @@ object Store {
             runCatching { pm.getPackageInfo(info.packageName, 0).versionName.orEmpty() }.getOrNull(), runCatching { ai.loadIcon(pm) }.getOrNull(),
             services(Manifest.permission.BIND_ACCESSIBILITY_SERVICE), services(Manifest.permission.BIND_NOTIFICATION_LISTENER_SERVICE),
             Manifest.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS in info.requestedPermissions.orEmpty(),
+            requestedOps(info.requestedPermissions.orEmpty().toList()),
         )
     }
 
-    fun installApk(grantAll: Boolean, access: Boolean, battery: Boolean, skipScan: Boolean) {
+    fun installApk(grantAll: Boolean, special: Boolean, access: Boolean, battery: Boolean, skipScan: Boolean) {
         val a = apk ?: return
         if (installing) return
         installing = true
@@ -220,6 +221,7 @@ object Store {
                     engine.install(a.files.map { f -> ApkSource(f.name, f.length()) { f.inputStream() } }, InstallOptions(a.targetSdk, grantAll))
                 }
                 if (a.targetSdk < 23) engine.skipReview(a.pkg)
+                if (special) engine.allowOps(a.pkg, a.ops)
                 if (battery && a.battery) engine.exemptFromBattery(a.pkg)
                 if (access) engine.enableAccess(a.pkg, a.accessibility, a.listeners)
                 ""

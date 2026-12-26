@@ -20,7 +20,7 @@
 - targetSdk 24 미만은 `--bypass-low-target-sdk-block`이 있어야 설치된다.
 - 앱에 `MANAGE_EXTERNAL_STORAGE`를 셸로 켜면 시스템이 앱을 종료한다. 배경화면은 셸 권한 서비스에서 읽는다.
 - `onServiceDisconnected` 안에서 바로 다시 바인드하면 연결되지 않는다. 잠시 뒤에 한다.
-- 셸로 설치해도 `verifier_verify_adb_installs`가 1이면 Play 프로텍트와 개발자 인증 검사가 실행된다. 설치자가 `com.android.shell`로 기록되며 DroidPod v0.14.0은 통과했다(2026-12-26, Android 15).
+- 셸로 설치해도 `verifier_verify_adb_installs`가 1이면 Play 프로텍트와 개발자 인증 검사가 실행된다. 설치자가 `com.android.shell`로 기록되며 DroidPod v0.14.0과 PlainApp v4.0.17은 통과했다(2026-12-26, Android 15).
 - `uiautomator`는 실행되는 동안 다른 접근성 서비스를 끊는다. 접근성 상태는 `dumpsys accessibility`로 확인한다.
 
 ## 빌드

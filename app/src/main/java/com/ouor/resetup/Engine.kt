@@ -87,6 +87,10 @@ class Engine(private val context: Context) {
         if (!components("enabled_notification_listeners").containsAll(listeners)) throw Failure("알림 접근은 시스템이 거부했습니다")
     }
 
+    suspend fun allowOps(pkg: String, ops: List<String>) {
+        for (op in ops) check(Shell.run("cmd appops set ${q(pkg)} $op allow"))
+    }
+
     suspend fun exemptFromBattery(pkg: String) { Shell.run("cmd deviceidle whitelist ${q("+$pkg")}") }
 
     /** Skips the scan of shell installs for the duration of [block] only, then puts the old value back. */

@@ -16,6 +16,11 @@ class SnapshotTest {
         parseOps("Uid mode: COARSE_LOCATION: ignore\nCAMERA: allow\nSYSTEM_ALERT_WINDOW: allow; time=+1h\nUid mode: MANAGE_EXTERNAL_STORAGE: allow\nWRITE_SETTINGS: deny"),
     )
 
+    @Test fun requested() = assertEquals(
+        listOf("MANAGE_EXTERNAL_STORAGE", "GET_USAGE_STATS"),
+        requestedOps(listOf("android.permission.READ_SMS", "android.permission.MANAGE_EXTERNAL_STORAGE", "android.permission.PACKAGE_USAGE_STATS")),
+    )
+
     @Test fun tiles() {
         assertEquals("com.x.y", tilePackage("custom(com.x.y/.Tile)"))
         assertNull(tilePackage("internet"))
